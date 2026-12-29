@@ -6,6 +6,16 @@
     <string name="app_alert_pairing_failed_title">Serverlə cütləşdirmək mümkün olmadı</string>
     <string name="app_pairing_confirm">Cütləşdir</string>
 
+    <!-- In-app update -->
+    <string name="app_update_title">Update Available</string>
+    <string name="app_update_message">A new Pi Mobile 0.0.1 build (%1$s) is available. Download and install it now?</string>
+    <string name="app_update_confirm">Update</string>
+    <string name="app_update_later">Later</string>
+    <string name="app_update_downloading">Downloading… %1$d%%</string>
+    <string name="app_update_failed">The update could not be downloaded: %1$s</string>
+    <string name="app_update_no_asset">No build matches this device (%1$s).</string>
+    <string name="app_update_install_permission">Allow Pi Mobile to install apps, then tap Update again.</string>
+
     <!-- Connection screen -->
     <string name="app_servers_title">Serverlər</string>
     <string name="app_servers_back_description">%1$s bölməsinə qayıt</string>

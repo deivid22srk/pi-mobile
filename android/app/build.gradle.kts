@@ -15,18 +15,42 @@ android {
     namespace = "ai.opencode.app"
     defaultConfig {
         applicationId = "dev.deivid.pimobile"
-        // CI stamps builds so testers can tell them apart: the version code (each build installs
-        // over the last), the release's version (OC_VERSION_NAME) for releases, else the short
-        // commit SHA in the name.
+        // A versão exibida é fixa: 0.0.1, e só muda quando o Deivid pedir.
+        // O versionCode continua subindo por build (run number do CI) só
+        // para cada APK instalar por cima do anterior; a atualização no app
+        // compara o commit (BUILD_SHA), não a versão.
         versionCode = providers.environmentVariable("OC_VERSION_CODE").orNull?.toIntOrNull() ?: 1
-        versionName = providers.environmentVariable("OC_VERSION_NAME").orNull
-            ?: ("0.1.0" + (providers.environmentVariable("OC_VERSION_SUFFIX").orNull?.let { "-$it" } ?: ""))
+        versionName = "0.0.1"
+        buildConfigField(
+            "String",
+            "BUILD_SHA",
+            "\"${providers.environmentVariable("OC_VERSION_SUFFIX").orNull ?: "dev"}\"",
+        )
+        buildConfigField("String", "UPDATE_REPO", "\"deivid22srk/pi-mobile\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    // The release bundle is built unsigned; android-release.yml signs it with the Play upload key.
+    // Assinatura fixa do release via env (CI injeta o keystore do secret).
+    // Sem env, o release sai sem assinatura em vez de quebrar build local/PR.
+    signingConfigs {
+        create("release") {
+            val keystorePath = providers.environmentVariable("PI_KEYSTORE_PATH").orNull
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = providers.environmentVariable("PI_KEYSTORE_PASSWORD").orNull
+                keyAlias = providers.environmentVariable("PI_KEY_ALIAS").orNull
+                keyPassword = providers.environmentVariable("PI_KEY_PASSWORD").orNull
+            }
+        }
+    }
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // Mesma chave fixa do release quando presente: sem isso cada
+            // runner gera um debug.keystore novo e nenhum debug instala
+            // por cima do anterior (nem pelo atualizador do app).
+            if (!providers.environmentVariable("PI_KEYSTORE_PATH").orNull.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         release {
             // R8 is what makes Compose fast in release: it strips the debug-only paths, inlines
@@ -34,6 +58,9 @@ android {
             // proguard-rules.pro holds workarounds.
             isMinifyEnabled = true
             isShrinkResources = true
+            if (!providers.environmentVariable("PI_KEYSTORE_PATH").orNull.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         create("benchmark") {
@@ -43,6 +70,17 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             isDebuggable = false
             isProfileable = true
+        }
+    }
+    // APKs separados por ABI (arm64-v8a e armeabi-v7a, sem universal): cada
+    // aparelho baixa só a sua arquitetura. Sideload, então o mesmo
+    // versionCode nos dois é suficiente.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
     buildFeatures {

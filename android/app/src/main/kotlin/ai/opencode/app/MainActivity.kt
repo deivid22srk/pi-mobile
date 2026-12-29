@@ -145,7 +145,12 @@ class MainActivity : ComponentActivity(), SessionKeyboardShortcutHost {
             PerfFrameSampler.startIfRequested()
         }
         keepCallOnBack()
-        setContent { DevToolsOverlay { AppView(store) } }
+        setContent {
+            DevToolsOverlay {
+                AppView(store)
+                AppUpdateDialogHost()
+            }
+        }
         window.decorView.viewTreeObserver.addOnTouchModeChangeListener { inTouchMode ->
             touchModeLeft = if (inTouchMode) null else TouchModeExit(SystemClock.uptimeMillis(), currentFocus != null)
         }

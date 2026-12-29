@@ -1,5 +1,6 @@
-# Pi Mobile CI: bridge tests + Android check (assemble, lint, unit tests) and a
-# downloadable debug APK artifact on every push to main.
+# Pi Mobile CI: bridge tests + Android check (assemble, lint, unit tests),
+# debug e release APKs (versão exibida fixa 0.0.1) e, em push p/ main, a
+# GitHub Release v0.0.1 que o app usa p/ se atualizar sozinho.
 name: Pi Mobile
 
 on:
@@ -37,6 +38,8 @@ jobs:
     name: Android APK
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: write
     env:
       OC_VERSION_CODE: ${{ github.run_number }}
     steps:
@@ -45,7 +48,7 @@ jobs:
           persist-credentials: false
 
       - name: Stamp the build
-        run: echo "OC_VERSION_SUFFIX=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+        run: echo "OC_VERSION_SUFFIX=$(git rev-parse HEAD | cut -c1-7)" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v4
         with:
@@ -64,18 +67,82 @@ jobs:
       - name: Prefer Google's Maven Central mirror
         run: install -Dm644 .github/gradle/maven-mirror.init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-mirror.init.gradle.kts"
 
+      # Keystore só fora de PR (código de PR não pode ler a chave) e
+      # obrigatório em push p/ main: sem secret, falhar antes de publicar
+      # APK sem assinatura que o atualizador baixaria em loop.
+      - name: Decode the fixed release keystore
+        if: github.event_name != 'pull_request'
+        env:
+          PI_KEYSTORE_BASE64: ${{ secrets.PI_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$PI_KEYSTORE_BASE64" ]; then
+            printf '%s' "$PI_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/pi-release.keystore"
+            echo "PI_KEYSTORE_PATH=$RUNNER_TEMP/pi-release.keystore" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            echo "::error::Secret PI_KEYSTORE_BASE64 ausente: push p/ main exige assinatura fixa."
+            exit 1
+          else
+            echo "Sem secret PI_KEYSTORE_BASE64: release sai sem assinatura."
+          fi
+
       - name: Check (translations, assemble, lint, unit tests)
         working-directory: android
+        env:
+          PI_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.PI_KEYSTORE_PASSWORD || '' }}
+          PI_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.PI_KEY_ALIAS || '' }}
+          PI_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.PI_KEY_PASSWORD || '' }}
         run: scripts/check.sh
 
-      - name: Name the APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk "pi-mobile-${OC_VERSION_SUFFIX}.apk"
+      - name: Assemble release
+        working-directory: android
+        env:
+          PI_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.PI_KEYSTORE_PASSWORD || '' }}
+          PI_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.PI_KEY_ALIAS || '' }}
+          PI_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.PI_KEY_PASSWORD || '' }}
+        run: ./gradlew :app:assembleRelease
+
+      - name: Name the APKs
+        run: |
+          for abi in arm64-v8a armeabi-v7a; do
+            cp "android/app/build/outputs/apk/debug/app-${abi}-debug.apk" \
+              "pi-mobile-0.0.1-debug-${abi}-${OC_VERSION_SUFFIX}.apk"
+            release_apk=$(ls android/app/build/outputs/apk/release/app-${abi}-release*.apk | head -1)
+            cp "$release_apk" "pi-mobile-0.0.1-release-${abi}-${OC_VERSION_SUFFIX}.apk"
+          done
+          ls -la pi-mobile-0.0.1-*.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: pi-mobile-${{ env.OC_VERSION_SUFFIX }}
-          path: pi-mobile-${{ env.OC_VERSION_SUFFIX }}.apk
+          path: pi-mobile-0.0.1-*.apk
           retention-days: 30
+
+      - name: Publish the v0.0.1 release (in-app update source)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes=$(printf 'Pi Mobile 0.0.1\n\ncommit: %s\nversionCode: %s\ndata: %s\n' \
+            "$GITHUB_SHA" "$OC_VERSION_CODE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+          if ! gh release view v0.0.1 --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # Notes genéricas na criação: o commit só é anunciado no edit
+            # final, depois do upload (atomicidade também no 1º publish).
+            gh release create v0.0.1 --repo "$GITHUB_REPOSITORY" \
+              --title "Pi Mobile 0.0.1" --notes "Pi Mobile 0.0.1" --target "$GITHUB_SHA"
+          fi
+          # Upload primeiro, notes depois: o app nunca vê commit novo com
+          # assets velhos. Velhos saem por último, poupando os atuais.
+          gh release upload v0.0.1 --repo "$GITHUB_REPOSITORY" --clobber pi-mobile-0.0.1-*.apk
+          gh release edit v0.0.1 --repo "$GITHUB_REPOSITORY" \
+            --title "Pi Mobile 0.0.1" --notes "$notes"
+          gh release view v0.0.1 --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name' \
+            | grep -E '^pi-mobile-0\.0\.1-(debug|release)-(arm64-v8a|armeabi-v7a)-.*\.apk$' \
+            | grep -v -- "-${OC_VERSION_SUFFIX}.apk$" \
+            | while read -r asset; do
+                gh release delete-asset v0.0.1 "$asset" --repo "$GITHUB_REPOSITORY" --yes \
+                  || echo "::warning::não consegui apagar asset velho $asset"
+              done || true
 
       - uses: actions/upload-artifact@v4
         if: failure()

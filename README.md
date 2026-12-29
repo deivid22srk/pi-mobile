@@ -37,12 +37,36 @@ phone (Pi Mobile)  ⇄  pi-mobile-bridge (your machine)  ⇄  pi --mode rpc
    your phone over your LAN or Tailscale — do not expose it to the public
    internet: whoever pairs with the bridge can run code on that machine
    through Pi's tools.
-3. Install the APK from the latest
-   [GitHub Actions run](../../actions) (artifact `pi-mobile-<sha>`), open
-   Pi Mobile, and pair by pasting the link the bridge printed (or enter the
-   address manually; the username is `pi`).
+3. Install the APK for your phone from the
+   [v0.0.1 release](../../releases/tag/v0.0.1) (see
+   [Download and updates](#download-and-updates)), open Pi Mobile, and pair
+   by pasting the link the bridge printed (or enter the address manually;
+   the username is `pi`).
 
 Need a fresh pairing code later? Run `pi-mobile-bridge --pair`.
+
+## Download and updates
+
+The app version is fixed at **0.0.1**; builds differ by commit. Every push
+to `main` publishes four APKs on the
+[v0.0.1 release](../../releases/tag/v0.0.1) (also as Actions artifacts):
+
+| File | For |
+| --- | --- |
+| `pi-mobile-0.0.1-release-arm64-v8a-<sha>.apk` | Most modern phones (64-bit ARM), fixed release signature |
+| `pi-mobile-0.0.1-release-armeabi-v7a-<sha>.apk` | Older 32-bit ARM phones |
+| `pi-mobile-0.0.1-debug-arm64-v8a-<sha>.apk` | Debug build, 64-bit ARM |
+| `pi-mobile-0.0.1-debug-armeabi-v7a-<sha>.apk` | Debug build, 32-bit ARM |
+
+Not sure of the architecture? Almost every phone from the last decade is
+arm64-v8a. **Debug and release are different apps** (debug installs as
+`dev.deivid.pimobile.debug`): a release APK does not install over a debug
+one, and vice versa — uninstall first if you switch. Within the same
+variant, each new build installs over the previous one.
+
+The app checks the v0.0.1 release on launch; when a newer commit exists it
+shows an update dialog, downloads the APK matching its variant and the
+phone's architecture, and opens the system installer.
 
 ## Termux (Android, everything on the same phone)
 
@@ -85,8 +109,9 @@ project agents in `.pi/agents` take precedence over the bundled ones.
 - Bridge tests (no Android build needed): `cd bridge && npm test`
 - Android check (translations, assemble, lint, unit tests):
   `cd android && scripts/check.sh` — needs JDK 17 and the Android SDK with
-  platform 37. CI runs both on every push to `main` and uploads a debug APK
-  artifact; see [`.github/workflows/android.yml`](.github/workflows/android.yml).
+  platform 37. CI runs both on every push to `main`, uploads the four
+  debug/release × ABI APKs as artifacts, and publishes them on the v0.0.1
+  release; see [`.github/workflows/android.yml`](.github/workflows/android.yml).
 
 ## Origin and license
 
