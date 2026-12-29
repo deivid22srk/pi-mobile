@@ -442,3 +442,22 @@ test("EventHub: frame > 8MiB é descartado e conta em dropped; close encerra tod
   assert.equal(hub.size, 0);
   hub.close(); // idempotente
 });
+
+test("stopProcess onlyIfIdle: prompt que começou no meio não é derrubado", async () => {
+  const { BridgeRuntime } = await import("../src/runtime.mjs");
+  const dir = tmpDir();
+  const runtime = new BridgeRuntime(
+    { agentDir: dir, stateDir: dir, tmpDir: dir, defaultCwd: dir, sessionDir: dir },
+    {},
+  );
+  let shutdowns = 0;
+  const active = { busy: false, proc: { shutdown: async () => { shutdowns += 1; } } };
+  runtime.active.set("ses_1", active);
+  active.busy = true; // turno começou depois do filtro de ociosos
+  assert.equal(await runtime.stopProcess("ses_1", { onlyIfIdle: true, expected: active }), false);
+  assert.equal(shutdowns, 0);
+  assert.equal(runtime.active.get("ses_1"), active);
+  active.busy = false;
+  assert.equal(await runtime.stopProcess("ses_1", { onlyIfIdle: true, expected: active }), true);
+  assert.equal(shutdowns, 1);
+});

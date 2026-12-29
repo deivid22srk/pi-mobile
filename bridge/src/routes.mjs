@@ -183,6 +183,8 @@ export function createHandler(runtime) {
         const ok = runtime.credentials.redeemPairingCode(segments[2]);
         if (!ok) throw new HttpError(401, 'UnauthorizedError', 'Pairing code expired or already used');
         sendJson(res, 200, { token: runtime.credentials.ensureToken(), device: { name: hostname() } });
+        // Pré-aquece o catálogo: o primeiro seletor de modelos não paga o spawn.
+        runtime.catalog(config.defaultCwd).catch(() => {});
         return;
       }
 
@@ -249,9 +251,71 @@ export function createHandler(runtime) {
         sendData(res, await runtime.skillsPayload(requireDirectory(url, runtime)));
         return;
       }
-      if (route === 'GET /api/integration') { sendData(res, []); return; }
+      if (route === 'GET /api/integration') {
+        sendData(res, await runtime.integrationsPayload());
+        return;
+      }
+      // Provedor personalizado (WIRE-CONTRACT §5): conectar grava no
+      // models.json do Pi; credencial = provedor customizado existente.
+      if (method === 'GET' && segments[0] === 'api' && segments[1] === 'integration'
+        && segments[2] && segments.length === 3) {
+        const methods = await runtime.integrationMethods(segments[2]);
+        if (!methods) throw new HttpError(404, 'NotFoundError', 'Integration not found');
+        sendData(res, methods);
+        return;
+      }
+      if (method === 'POST' && segments[0] === 'api' && segments[1] === 'integration'
+        && segments[2] && segments[3] === 'connect' && segments[4] === 'key'
+        && segments.length === 5) {
+        const body = await readJson(req);
+        const result = await runtime.connectCustomProvider(segments[2], body);
+        if (!result) {
+          throw new HttpError(404, 'InvalidRequestError', 'Integração desconhecida nesta ponte.', { kind: 'integration_authorization' });
+        }
+        sendVoid(res);
+        return;
+      }
+      if (segments[0] === 'api' && segments[1] === 'credential' && segments[2]) {
+        if (method === 'DELETE' && segments.length === 3) {
+          await runtime.removeCredential(segments[2]);
+          sendVoid(res);
+          return;
+        }
+        if (method === 'PATCH' && segments.length === 3) {
+          const body = await readJson(req);
+          await runtime.renameCredential(segments[2], body.label);
+          sendVoid(res);
+          return;
+        }
+        if (method === 'POST' && segments[3] === 'activate' && segments.length === 4) {
+          await readBody(req, JSON_LIMIT).catch(() => Buffer.alloc(0)); // corpo vazio do app
+          await runtime.activateCredential(segments[2]);
+          sendVoid(res);
+          return;
+        }
+      }
       if (route === 'GET /api/mcp') {
         sendJson(res, 200, { location: { directory: config.defaultCwd }, data: [] });
+        return;
+      }
+
+      // ---- packages do Pi (Settings › Packages; só autenticado, acima) ----
+      if (route === 'GET /api/pi/packages') {
+        sendData(res, { packages: await runtime.listPiPackages() });
+        return;
+      }
+      if (route === 'GET /api/pi/packages/catalog') {
+        sendData(res, { packages: await runtime.searchPiPackageCatalog(url.searchParams.get('q') ?? '') });
+        return;
+      }
+      if (route === 'POST /api/pi/packages') {
+        const body = await readJson(req);
+        sendData(res, await runtime.installPiPackage(body.source));
+        return;
+      }
+      if (route === 'DELETE /api/pi/packages') {
+        const body = await readJson(req);
+        sendData(res, await runtime.removePiPackage(body.source));
         return;
       }
 
@@ -264,10 +328,11 @@ export function createHandler(runtime) {
       }
       if (path === '/openapi.json') throw new HttpError(404, 'NotFoundError', 'No OpenAPI document');
       if (segments[0] === 'api' && segments[1] === 'integration') {
-        throw new HttpError(404, 'NotFoundError', 'Integrations are managed in Pi on the host');
+        // OAuth/external/command não existem no Pi: só o método key acima.
+        throw new HttpError(404, 'InvalidRequestError', 'Este método de conexão não é oferecido pela ponte do Pi; use a chave de API do provedor personalizado.', { kind: 'integration_authorization' });
       }
       if (segments[0] === 'api' && segments[1] === 'credential') {
-        throw new HttpError(404, 'NotFoundError', 'Credentials are managed in Pi on the host');
+        throw new HttpError(404, 'InvalidRequestError', 'Credencial desconhecida nesta ponte.', { kind: 'integration_authorization' });
       }
       if (segments[0] === 'api' && segments[1] === 'experimental' && segments[2] === 'mcp') {
         throw new HttpError(404, 'NotFoundError', 'MCP is managed in Pi on the host');
@@ -463,7 +528,7 @@ export function createHandler(runtime) {
           sendJson(res, 200, {
             data: {
               info: {
-                id: session.id, title: session.title ?? 'Untitled session',
+                id: session.id, title: runtime.sessionTitle(session) ?? 'Untitled session',
                 time: { created: session.createdMs, updated: session.updatedMs },
                 location: { directory: session.cwd },
               },

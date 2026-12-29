@@ -57,8 +57,8 @@
     <string name="server_run_error_tool_execution">Uma ferramenta falhou e a execução parou</string>
     <string name="server_run_error_free_limit">Você já usou as mensagens gratuitas de hoje.</string>
     <string name="server_run_error_free_limit_reset">Você já usou as mensagens gratuitas de hoje. Elas serão redefinidas às %1$s.</string>
-    <string name="server_run_error_go_limit">Você atingiu seu limite de uso do OpenCode Go.</string>
-    <string name="server_run_error_go_limit_reset">Você atingiu seu limite de uso do OpenCode Go. Ele será redefinido às %1$s.</string>
+    <string name="server_run_error_go_limit">Você atingiu seu limite de uso do provedor.</string>
+    <string name="server_run_error_go_limit_reset">Você atingiu seu limite de uso do provedor. Ele será redefinido às %1$s.</string>
     <string name="server_run_error_budget_limit">Orçamento do espaço de trabalho atingido · modelos pagos pausados até a redefinição · modelos gratuitos continuam funcionando</string>
     <string name="server_run_error_budget_limit_reset">Orçamento do espaço de trabalho atingido · modelos pagos pausados até %1$s · modelos gratuitos continuam funcionando</string>
     <string name="server_run_error_model_budget_limit">Orçamento do modelo atingido · este modelo está pausado até a redefinição</string>
@@ -68,13 +68,13 @@
     <string name="server_run_retry_now">%1$s · tentando novamente</string>
 
     <!-- OpenCodeClientError.kt -->
-    <string name="server_error_unreachable">Não foi possível acessar o servidor OpenCode</string>
+    <string name="server_error_unreachable">Não foi possível acessar a ponte do Pi</string>
     <string name="server_error_folder_gone">A pasta não existe mais</string>
-    <string name="server_error_uploads_unsupported">Este servidor não aceita anexos de arquivos. Atualize o OpenCode no computador.</string>
-    <string name="server_error_archiving_unsupported">Este servidor não permite arquivar sessões. Atualize o OpenCode no seu computador.</string>
+    <string name="server_error_uploads_unsupported">Este servidor não aceita anexos de arquivos. Atualize o Pi no computador.</string>
+    <string name="server_error_archiving_unsupported">Este servidor não permite arquivar sessões. Atualize o Pi no seu computador.</string>
 
     <!-- LocalNetworkPermission.kt -->
-    <string name="server_local_network_denied">O OpenCode não tem permissão para acessar dispositivos na sua rede local. Ative Dispositivos próximos para o OpenCode nas Configurações e tente novamente.</string>
+    <string name="server_local_network_denied">O Pi não tem permissão para acessar dispositivos na sua rede local. Ative Dispositivos próximos para o Pi nas Configurações e tente novamente.</string>
 
     <!-- SessionTitle.kt -->
     <string name="server_session_title_untitled">Sessão sem título</string>
@@ -108,7 +108,7 @@
     <!-- OpenCodeServerFriendlyName.kt: an unnamed server -->
     <string name="server_friendly_name_fallback">Servidor</string>
     <string name="server_friendly_name_numbered">Servidor %1$s</string>
-    <string name="server_friendly_name_opentunnel">Servidor do OpenCode</string>
+    <string name="server_friendly_name_opentunnel">Servidor do Pi</string>
 
     <!-- OpenCodeClientOperations.kt -->
     <string name="server_error_prompt_unconfirmed">A conexão caiu após o envio da mensagem, então ela pode ter chegado.</string>
@@ -119,8 +119,8 @@
     <string name="server_error_load_server_details">Não foi possível carregar os detalhes do servidor</string>
 
     <!-- LiveConnection.kt -->
-    <string name="server_error_pairing_expired">Este código de emparelhamento expirou ou já foi usado. Links de emparelhamento só funcionam uma vez e expiram rápido — prévias de links no Mensagens ou no Slack podem consumi-los. Obtenha um novo código em Configurações › Emparelhamento no OpenCode Desktop ou execute `opencode pair --remote`.</string>
-    <string name="server_error_pairing_unsupported">Não foi possível emparelhar porque este servidor não suporta links de emparelhamento. Atualize o OpenCode Desktop ou a CLI no seu computador, ou adicione o servidor manualmente.</string>
+    <string name="server_error_pairing_expired">Este código de emparelhamento expirou ou já foi usado. Links de emparelhamento só funcionam uma vez e expiram rápido — prévias de links no Mensagens ou no Slack podem consumi-los. Obtenha um novo código executando pi-mobile-bridge no seu computador.</string>
+    <string name="server_error_pairing_unsupported">Não foi possível emparelhar porque este servidor não suporta links de emparelhamento. Atualize a ponte do Pi no seu computador, ou adicione o servidor manualmente.</string>
 
     <!-- LiveEvents.kt, LiveTransport.kt, LiveFiles.kt, MediaReferenceFetch.kt, SharedEvents.kt -->
     <string name="server_error_invalid_url">Digite uma URL HTTP ou HTTPS válida para o servidor.</string>

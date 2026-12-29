@@ -17,7 +17,11 @@ agente), e dirige **um processo `pi --mode rpc` por sessão ativa** por trás.
   pi            # /login para autenticar um provedor
   ```
   Sem modelo configurado no Pi, o app conecta mas o catálogo vem vazio e o
-  prompt falha com o erro do Pi — login é sempre no host, nunca pelo celular.
+  prompt falha com o erro do Pi. Alternativa ao `/login`: pelo app, em
+  **Configurações › Conexões › Provedor personalizado**, dá para adicionar um
+  provedor com URL base, API key e IDs de modelo — a ponte grava em
+  `<agent-dir>/models.json` (permissão `0600`, chave nunca devolvida ao app).
+  Provedor local sem chave: digite `local` no campo da chave.
 - Zero dependências de runtime da ponte (só `node:*`).
 
 ## Uso
@@ -68,6 +72,33 @@ Variáveis de ambiente equivalentes: `PI_BRIDGE_HOST`, `PI_BRIDGE_PORT`,
 - O app só aceita HTTP puro em rede privada/loopback/CGNAT (Tailscale),
   `.local` e nomes internos — por desenho do app.
 
+## Termux (Android, tudo no mesmo aparelho)
+
+Dá para rodar Pi + ponte no próprio celular, no Termux, e parear o app em
+`127.0.0.1:49374`. Primeira instalação:
+
+```sh
+cd ~
+pkg install -y nodejs git
+npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+git clone https://github.com/deivid22srk/pi-mobile.git
+cd pi-mobile/bridge
+export PATH="$HOME/.local/bin:$PATH"
+pi --version
+termux-wake-lock
+node bin/pi-mobile-bridge.mjs
+```
+
+Nas próximas vezes, só isto:
+
+```sh
+cd ~/pi-mobile/bridge && export PATH="$HOME/.local/bin:$PATH" && termux-wake-lock && node bin/pi-mobile-bridge.mjs
+```
+
+No app, pareie com o endereço `127.0.0.1:49374` (mesmo aparelho) usando o
+link/código que a ponte imprimir. O `termux-wake-lock` evita o Android matar
+o processo com a tela apagada; sem ele, a ponte cai quando o Termux dorme.
+
 ## Segurança — leia
 
 **Quem alcança a ponte e pareia executa código nesta máquina** (ferramentas
@@ -103,6 +134,14 @@ do Pi, incluindo bash). Trate o token como senha de shell:
   reiniciar a ponte (reconstruída do resultado persistido na sessão pai).
 - Permissões e perguntas de extensões (`extension_ui_request` do Pi) viram
   o dock de permissão/form do app.
+- **Provedor personalizado pelo app** (Configurações › Conexões): nome, URL
+  base, API key, modelos e tipo de API gravados em `models.json`; remover e
+  renomear pelo app também. Reconectar o mesmo nome atualiza o provedor.
+- **Packages do Pi pelo app** (Configurações › Packages): lista os instalados,
+  busca na galeria (npm, keyword `pi-package`, a mesma de pi.dev/packages),
+  instala e remove rodando `pi install`/`pi remove` no host. Instalar pede
+  confirmação explícita no app — package executa código de terceiros no host.
+  Sessões novas carregam o package; sessão em turno pode precisar reiniciar.
 - Catálogo de modelos/providers/comandos/skills/agentes vindo do Pi;
   shells de bash e jobs de subagente no painel de background; export JSON.
 
@@ -113,10 +152,10 @@ do Pi, incluindo bash). Trate o token como senha de shell:
   Prompt na filha retorna erro explicando isso.
 - **Revert** guarda o marcador (a UI oferece desfazer), mas não restaura
   arquivos nem apaga mensagens do contexto do Pi.
-- **Goal, push, voz do servidor, client-MCP, integrações/OAuth e MCP pelo
+- **Goal, push, voz do servidor, client-MCP, OAuth de provedor e MCP pelo
   app** não existem no Pi: a ponte responde a degradação desenhada do
-  contrato (goal vazio, push 404, listas vazias). Login de provedor e MCP
-  são configurados no host (`pi`, `/login`, `models.json`).
+  contrato (goal vazio, push 404, listas vazias). Login OAuth continua no
+  host (`pi`, `/login`); provedor com URL + chave e packages vão pelo app.
 - `setStatus`/`setWidget`/`setTitle`/`set_editor_text` de extensões não têm
   equivalente no app e são ignorados com segurança; `notify` vira aviso no
   transcript.

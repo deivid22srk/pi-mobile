@@ -1,7 +1,7 @@
 // Testes ponta a ponta da ponte contra o Pi falso determinístico,
 // falando HTTP+SSE do mesmo jeito que o app Android fala.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -176,7 +176,10 @@ test('auth, pairing uso único, info e degradações desenhadas', async (t) => {
   const voice = await ctx.req('GET', '/api/experimental/voice/models');
   assert.equal(voice.status, 404);
   const integration = await ctx.req('GET', '/api/integration');
-  assert.deepEqual(integration.json, { data: [] });
+  assert.equal(integration.json.data.length, 1, 'anuncia o provedor personalizado');
+  assert.equal(integration.json.data[0].id, 'pi-custom-provider');
+  assert.deepEqual(integration.json.data[0].connections, []);
+  assert.equal(integration.json.data[0].methods[0].type, 'key');
   const mcp = await ctx.req('GET', '/api/mcp');
   assert.deepEqual(mcp.json.data, []);
   assert.equal(mcp.json.location.directory, ctx.cwd);
@@ -932,8 +935,10 @@ test('regressões rodada 2: spawn concorrente com agente é um processo só; app
   assert.equal(b.status, 204, b.text);
   await ctx.waitIdle('ses_spawn', 15000);
   const log = await readFile(logPath, 'utf8');
-  const getStates = log.split('\n').filter((line) => line.includes('"get_state"')).length;
-  assert.equal(getStates, 1, `um spawn só (get_state=${getStates})`);
+  // Um prompt só (o segundo vira steer no mesmo processo); get_state pode
+  // ter +1 do pré-aquecimento do catálogo na subida da ponte.
+  const prompts = log.split('\n').filter((line) => line.includes('"type":"prompt"')).length;
+  assert.equal(prompts, 1, `um spawn de sessão só (prompt=${prompts})`);
   const transcript = await ctx.req('GET', '/api/session/ses_spawn/message?order=desc&limit=30');
   const users = transcript.json.data.filter((m) => m.type === 'user');
   assert.equal(users.length, 2, 'os dois prompts chegaram');
@@ -1025,4 +1030,399 @@ test('regressões rodada 3: state.json forjado não gera 500 permanente', async 
   await ctx.waitIdle('ses_forged');
   const projects = await ctx.req('GET', '/api/project');
   assert.equal(projects.status, 200);
+});
+
+test('provedor personalizado: connect grava models.json (merge, 0600, sem vazar chave), lista, renomeia, ativa, remove', async (t) => {
+  const ctx = await startBridge(t, {
+    setup: async (root) => {
+      await mkdir(join(root, 'agent'), { recursive: true });
+      await writeFile(join(root, 'agent', 'models.json'), JSON.stringify({
+        $schema: 'https://pi.dev/schemas/models.schema.json',
+        campoDesconhecido: { preservar: true },
+        providers: {
+          anthropic: { baseUrl: 'https://proxy.exemplo.com' },
+          antigo: {
+            name: 'Antigo', baseUrl: 'http://localhost:9999/v1', api: 'openai-completions',
+            apiKey: 'chave-antiga', models: [{ id: 'velho-1', name: 'Velho', cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }],
+            extraDoUsuario: 'fica',
+          },
+        },
+      }));
+    },
+  });
+  const stream = ctx.sse();
+  await stream.waitFor((e) => e.type === 'server.connected');
+
+  const before = await ctx.req('GET', '/api/integration');
+  const integration = before.json.data[0];
+  assert.equal(integration.name, 'Provedor personalizado');
+  // Built-in (anthropic override) não é listado; customizado existente sim.
+  assert.deepEqual(integration.connections.map((c) => c.label), ['Antigo']);
+  assert.equal(integration.connections[0].type, 'credential');
+  assert.equal(integration.connections[0].method, 'key');
+  const form = integration.methods[0].form;
+  assert.deepEqual(form.map((f) => f.key), ['name', 'baseUrl', 'models', 'api']);
+  assert.equal(form[3].default, 'openai-completions');
+  assert.deepEqual(form[3].options.map((o) => o.value),
+    ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']);
+  assert.ok(!JSON.stringify(before.json).includes('chave-antiga'), 'GET nunca devolve chave');
+
+  const connect = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/key', {
+    body: {
+      key: 'sk-segredo-123',
+      answer: {
+        name: 'Meu Provedor Çãö', baseUrl: 'https://api.exemplo.com/v1/',
+        models: 'modelo-1, modelo-2', api: 'openai-completions',
+      },
+    },
+  });
+  assert.equal(connect.status, 204, connect.text);
+  await stream.waitFor((e) => e.type === 'integration.updated');
+  await stream.waitFor((e) => e.type === 'model.updated');
+
+  const modelsPath = join(ctx.root, 'agent', 'models.json');
+  assert.equal(statSync(modelsPath).mode & 0o777, 0o600, 'models.json com chave é 0600');
+  const doc = JSON.parse(await readFile(modelsPath, 'utf8'));
+  assert.deepEqual(doc.campoDesconhecido, { preservar: true }, 'campo desconhecido preservado');
+  assert.equal(doc.providers.anthropic.baseUrl, 'https://proxy.exemplo.com', 'built-in preservado');
+  assert.equal(doc.providers.antigo.extraDoUsuario, 'fica', 'provedor existente preservado');
+  const mine = doc.providers['meu-provedor-cao'];
+  assert.ok(mine, `slug derivado do nome: ${Object.keys(doc.providers)}`);
+  assert.equal(mine.name, 'Meu Provedor Çãö');
+  assert.equal(mine.baseUrl, 'https://api.exemplo.com/v1', 'barra final removida');
+  assert.equal(mine.apiKey, 'sk-segredo-123');
+  assert.deepEqual(mine.models.map((m) => m.id), ['modelo-1', 'modelo-2']);
+  assert.deepEqual(mine.models[0].cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+
+  const after = await ctx.req('GET', '/api/integration');
+  assert.deepEqual(after.json.data[0].connections.map((c) => c.label).sort(),
+    ['Antigo', 'Meu Provedor Çãö']);
+  assert.ok(!JSON.stringify(after.json).includes('sk-segredo-123'), 'chave não vaza no GET');
+  const credentialId = after.json.data[0].connections.find((c) => c.label.startsWith('Meu')).id;
+
+  // Reconectar mesmo nome atualiza (não duplica), chave vazia vira dummy local.
+  const reconnect = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/key', {
+    body: { key: '', answer: { name: 'Meu Provedor Çãö', baseUrl: 'http://localhost:11434/v1', models: 'modelo-1' } },
+  });
+  assert.equal(reconnect.status, 204, reconnect.text);
+  const doc2 = JSON.parse(await readFile(modelsPath, 'utf8'));
+  assert.equal(Object.keys(doc2.providers).filter((id) => id.startsWith('meu-provedor')).length, 1);
+  assert.equal(doc2.providers['meu-provedor-cao'].apiKey, 'local', 'sem chave grava dummy p/ modelo ficar disponível');
+  assert.equal(doc2.providers['meu-provedor-cao'].api, 'openai-completions', 'api default');
+
+  // Nome igual a built-in ganha sufixo, não sobrescreve o built-in.
+  const builtinName = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/key', {
+    body: { key: 'k', answer: { name: 'Anthropic', baseUrl: 'https://api.exemplo.com/v1', models: 'm1' } },
+  });
+  assert.equal(builtinName.status, 204, builtinName.text);
+  const doc3 = JSON.parse(await readFile(modelsPath, 'utf8'));
+  assert.ok(doc3.providers['anthropic-2'], 'slug built-in ganha sufixo');
+  assert.equal(doc3.providers.anthropic.baseUrl, 'https://proxy.exemplo.com', 'built-in intacto');
+
+  // Chave $/! é escapada: Pi não interpola env nem executa comando.
+  const escaped = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/key', {
+    body: { key: '!rm -rf /', answer: { name: 'Escapado', baseUrl: 'https://api.exemplo.com/v1', models: 'm1' } },
+  });
+  assert.equal(escaped.status, 204, escaped.text);
+  const doc4 = JSON.parse(await readFile(modelsPath, 'utf8'));
+  assert.equal(doc4.providers.escapado.apiKey, '$!rm -rf /');
+  const escapedMid = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/key', {
+    body: { key: 'sk-${HOME}-$USER-fim', answer: { name: 'Escapado Meio', baseUrl: 'https://api.exemplo.com/v1', models: 'm1' } },
+  });
+  assert.equal(escapedMid.status, 204, escapedMid.text);
+  const doc4b = JSON.parse(await readFile(modelsPath, 'utf8'));
+  assert.equal(doc4b.providers['escapado-meio'].apiKey, 'sk-$${HOME}-$$USER-fim',
+    '${VAR} no meio escapado: Pi não interpola env');
+
+  const activate = await ctx.req('POST', `/api/credential/${credentialId}/activate`, { body: '', raw: true });
+  assert.equal(activate.status, 204, activate.text);
+
+  const rename = await ctx.req('PATCH', `/api/credential/${credentialId}`, { body: { label: 'Renomeado' } });
+  assert.equal(rename.status, 204, rename.text);
+  const renamed = await ctx.req('GET', '/api/integration');
+  assert.ok(renamed.json.data[0].connections.some((c) => c.label === 'Renomeado' && c.id === credentialId),
+    'renomeia mantendo credential id');
+
+  const remove = await ctx.req('DELETE', `/api/credential/${credentialId}`);
+  assert.equal(remove.status, 204, remove.text);
+  const doc5 = JSON.parse(await readFile(modelsPath, 'utf8'));
+  assert.ok(!doc5.providers['meu-provedor-cao'], 'delete remove do models.json');
+  const gone = await ctx.req('DELETE', `/api/credential/${credentialId}`);
+  assert.equal(gone.status, 404);
+  assert.equal(gone.json.kind, 'integration_authorization');
+  await stream.close();
+});
+
+test('provedor personalizado: validação rejeita URL/modelo/api inválidos com erro PT-BR', async (t) => {
+  const ctx = await startBridge(t);
+  const cases = [
+    [{ name: '', baseUrl: 'https://x.com/v1', models: 'm' }, /nome/i],
+    [{ name: 'X', baseUrl: 'não é url', models: 'm' }, /URL base/i],
+    [{ name: 'X', baseUrl: 'ftp://x.com/v1', models: 'm' }, /http/i],
+    [{ name: 'X', baseUrl: 'https://user:pass@x.com/v1', models: 'm' }, /usuário\/senha/i],
+    [{ name: 'X', baseUrl: 'https://x.com/v1?token=abc', models: 'm' }, /query/i],
+    [{ name: 'X', baseUrl: 'https://x.com/v1#frag', models: 'm' }, /fragmento/i],
+    [{ name: 'X', baseUrl: 'https://x.com/v1', models: ' , ' }, /modelo/i],
+    [{ name: 'X', baseUrl: 'https://x.com/v1', models: 'com espaço' }, /inválido/i],
+    [{ name: 'X', baseUrl: 'https://x.com/v1', models: 'm', api: 'soap' }, /Tipo de API/i],
+  ];
+  for (const [answer, pattern] of cases) {
+    const res = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/key', {
+      body: { key: 'k', answer },
+    });
+    assert.equal(res.status, 400, JSON.stringify(answer));
+    assert.equal(res.json._tag, 'InvalidRequestError');
+    assert.equal(res.json.kind, 'integration_authorization');
+    assert.match(res.json.message, pattern);
+  }
+  const unknown = await ctx.req('POST', '/api/integration/outra/connect/key', {
+    body: { key: 'k', answer: { name: 'X', baseUrl: 'https://x.com/v1', models: 'm' } },
+  });
+  assert.equal(unknown.status, 404);
+  const oauth = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/oauth', { body: { methodID: 'x' } });
+  assert.equal(oauth.status, 404);
+  assert.equal(oauth.json.kind, 'integration_authorization');
+  // Nada foi gravado nas recusas.
+  assert.equal(existsSync(join(ctx.root, 'agent', 'models.json')), false);
+});
+
+test('provedor personalizado: models.json corrompido não é sobrescrito', async (t) => {
+  const ctx = await startBridge(t, {
+    setup: async (root) => {
+      await mkdir(join(root, 'agent'), { recursive: true });
+      await writeFile(join(root, 'agent', 'models.json'), '{quebrado');
+    },
+  });
+  const list = await ctx.req('GET', '/api/integration');
+  assert.equal(list.status, 200, 'GET não derruba capabilities');
+  assert.deepEqual(list.json.data[0].connections, []);
+  const connect = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/key', {
+    body: { key: 'k', answer: { name: 'X', baseUrl: 'https://x.com/v1', models: 'm' } },
+  });
+  assert.equal(connect.status, 400);
+  assert.match(connect.json.message, /JSON inválido/);
+  assert.equal(await readFile(join(ctx.root, 'agent', 'models.json'), 'utf8'), '{quebrado');
+});
+
+test('catálogo: stale-while-revalidate devolve vencido na hora e atualiza em background', async (t) => {
+  const ctx = await startBridge(t);
+  const loc = `location%5Bdirectory%5D=${ctx.cwd}`;
+  const first = await ctx.req('GET', `/api/model?${loc}`);
+  assert.equal(first.json.data[0].modelID, 'fake-1');
+  const runtime = ctx.bridge.runtime;
+  const cached = runtime.catalogCache.get(ctx.cwd);
+  assert.ok(cached, 'catálogo cacheado');
+  // Envelhece o cache e troca o conteúdo: a próxima leitura devolve o
+  // vencido imediatamente (sem esperar spawn) e refresca atrás.
+  runtime.catalogCache.set(ctx.cwd, {
+    at: 0,
+    models: [{ id: 'velho-1', provider: 'fake', name: 'Velho', input: ['text'] }],
+    commands: [], state: null,
+  });
+  const stale = await ctx.req('GET', `/api/model?${loc}`);
+  assert.equal(stale.json.data[0].modelID, 'velho-1', 'SWR: vencido na hora');
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline && runtime.catalogCache.get(ctx.cwd)?.models[0]?.id !== 'fake-1') {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(runtime.catalogCache.get(ctx.cwd)?.models[0]?.id, 'fake-1', 'background atualizou');
+  const fresh = await ctx.req('GET', `/api/model?${loc}`);
+  assert.equal(fresh.json.data[0].modelID, 'fake-1');
+});
+
+test('título de sessão: nome vence, deriva da 1ª mensagem truncado, vazio é null', async (t) => {
+  const ctx = await startBridge(t);
+  const runtime = ctx.bridge.runtime;
+  assert.equal(runtime.sessionTitle({ title: '  Nome  ', firstUserText: 'outra' }), 'Nome');
+  assert.equal(runtime.sessionTitle({ title: '', firstUserText: '  olá   mundo\n de novo ' }), 'olá mundo de novo');
+  const long = runtime.sessionTitle({ firstUserText: 'x'.repeat(100) });
+  assert.ok(long.length <= 61 && long.startsWith('xxx'), `truncado: ${long.length}`);
+  assert.equal(runtime.sessionTitle({}), null);
+  assert.equal(runtime.sessionTitle({ title: ' ', firstUserText: '   ' }), null);
+});
+
+test('catálogo: connect durante refresh em voo não grava cache velho como fresco', async (t) => {
+  const ctx = await startBridge(t, { env: { FAKE_PI_CATALOG_DELAY_MS: '600' } });
+  const loc = `location%5Bdirectory%5D=${ctx.cwd}`;
+  const runtime = ctx.bridge.runtime;
+  await ctx.req('GET', `/api/model?${loc}`); // catálogo inicial cacheado
+  runtime.invalidateCatalog();
+  const inflight = runtime.refreshCatalog(ctx.cwd); // spawn pré-connect, resposta segurada
+  await new Promise((r) => setTimeout(r, 200));
+  const connect = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/key', {
+    body: {
+      key: 'sk-race',
+      answer: { name: 'Race', baseUrl: 'https://api.exemplo.com/v1', models: 'modelo-novo', api: 'openai-completions' },
+    },
+  });
+  assert.equal(connect.status, 204, connect.text);
+  await inflight; // refresh velho termina depois da invalidação
+  const after = await ctx.req('GET', `/api/model?${loc}`);
+  const ids = after.json.data.map((m) => m.modelID);
+  assert.ok(ids.includes('modelo-novo'), `modelo novo no catálogo pós-connect: ${ids}`);
+  assert.ok(
+    runtime.catalogCache.get(ctx.cwd)?.models.some((m) => m.id === 'modelo-novo'),
+    'cache fresco contém o modelo novo (refresh velho não sobrescreveu)',
+  );
+});
+
+test('texto intermediário entre tool calls aparece no SSE e no transcript, na ordem', async (t) => {
+  const ctx = await startBridge(t);
+  await createSession(ctx, 'ses_interleaved');
+  const stream = ctx.sse();
+  await stream.waitFor((e) => e.type === 'server.connected');
+  const prompt = await ctx.req('POST', '/api/session/ses_interleaved/prompt', {
+    body: { id: 'msg_interleaved', text: 'INTERLEAVED por favor', delivery: 'steer' },
+  });
+  assert.equal(prompt.status, 204, prompt.text);
+  await stream.waitFor((e) => e.type === 'session.execution.succeeded');
+  await ctx.waitIdle('ses_interleaved');
+
+  const ended = stream.events.filter((e) => e.type === 'session.text.ended');
+  assert.deepEqual(ended.map((e) => e.data.text), [
+    'Primeiro vou verificar o estado.',
+    'Agora vou conferir de novo.',
+    'Pronto, terminei.',
+  ], 'SSE: os três textos, na ordem');
+  const toolIds = stream.events.filter((e) => e.type === 'session.tool.called').map((e) => e.data.id);
+  assert.equal(toolIds.length, 2);
+  await stream.close();
+
+  const transcript = await ctx.req('GET', '/api/session/ses_interleaved/message?limit=30');
+  const chronological = [...transcript.json.data].reverse();
+  const parts = chronological
+    .filter((m) => m.type === 'assistant')
+    .flatMap((m) => (m.content ?? []).map((p) => (p.type === 'text' ? `text:${p.text}` : `tool:${p.id}`)));
+  assert.deepEqual(parts, [
+    'text:Primeiro vou verificar o estado.', `tool:${toolIds[0]}`,
+    'text:Agora vou conferir de novo.', `tool:${toolIds[1]}`,
+    'text:Pronto, terminei.',
+  ], 'transcript: texto e tool intercalados, na ordem');
+  // IDs SSE x REST casam (senão o app descarta a linha ao reconciliar).
+  const assistantIds = chronological.filter((m) => m.type === 'assistant').map((m) => m.id);
+  assert.deepEqual(ended.map((e) => e.data.assistantMessageID), assistantIds);
+
+  // Título derivado da primeira mensagem (sessão sem nome não é "Sem título").
+  const list = await ctx.req('GET', '/api/session?limit=10');
+  assert.equal(list.json.data.find((s) => s.id === 'ses_interleaved')?.title, 'INTERLEAVED por favor');
+});
+
+test('transcript não fica atrás do SSE: scan atrasado não apaga texto intermediário', async (t) => {
+  const ctx = await startBridge(t);
+  await createSession(ctx, 'ses_lag');
+  await ctx.req('POST', '/api/session/ses_lag/prompt', {
+    body: { id: 'msg_lag', text: 'INTERLEAVED de novo', delivery: 'steer' },
+  });
+  await ctx.waitIdle('ses_lag');
+  // Simula o scan do arquivo atrasado (throttle/cache) bem na hora em que
+  // o app relê o transcript após o step.ended: record sem os assistants.
+  const runtime = ctx.bridge.runtime;
+  const session = runtime.sessions.get('ses_lag');
+  const realRecord = session.record;
+  session.record = { ...realRecord, entries: realRecord.entries.filter(
+    (e) => !(e.type === 'message' && e.message?.role === 'assistant'),
+  ) };
+  const originalRefresh = runtime.refreshSessions.bind(runtime);
+  runtime.refreshSessions = async () => {};
+  try {
+    const transcript = await ctx.req('GET', '/api/session/ses_lag/message?limit=30');
+    const texts = transcript.json.data
+      .filter((m) => m.type === 'assistant')
+      .flatMap((m) => (m.content ?? []).filter((p) => p.type === 'text').map((p) => p.text));
+    assert.deepEqual([...texts].reverse(), [
+      'Primeiro vou verificar o estado.',
+      'Agora vou conferir de novo.',
+      'Pronto, terminei.',
+    ], 'texto intermediário sobrevive ao scan atrasado');
+    const tools = transcript.json.data
+      .filter((m) => m.type === 'assistant')
+      .flatMap((m) => (m.content ?? []).filter((p) => p.type === 'tool'));
+    assert.deepEqual(tools.map((p) => p.state.status), ['completed', 'completed'],
+      'tool ao vivo entra com resultado, não running/aborted');
+  } finally {
+    runtime.refreshSessions = originalRefresh;
+    session.record = realRecord;
+  }
+});
+
+test('Pi real + provedor conectado pelo app: modelo aparece no catálogo da ponte', { skip: !existsSync(REAL_PI) && 'pi real não instalado' }, async (t) => {
+  const mock = await startMockOpenAI({ port: 0 });
+  t.after(() => mock.close().catch(() => {}));
+  const ctx = await startBridge(t, { piBin: REAL_PI, env: { PI_OFFLINE: '1' } });
+  const loc = `location%5Bdirectory%5D=${ctx.cwd}`;
+  const empty = await ctx.req('GET', `/api/model?${loc}`);
+  assert.deepEqual(empty.json.data, [], 'sem provedor, catálogo vazio');
+
+  const connect = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/key', {
+    body: {
+      key: 'fake-key',
+      answer: { name: 'Mock Local', baseUrl: mock.url, models: 'fake-1', api: 'openai-completions' },
+    },
+  });
+  assert.equal(connect.status, 204, connect.text);
+
+  // Invalidação pós-connect: a releitura espera o catálogo fresco do Pi
+  // real (get_available_models lendo o models.json recém-gravado).
+  const models = await ctx.req('GET', `/api/model?${loc}`);
+  assert.deepEqual(models.json.data.map((m) => `${m.providerID}/${m.modelID}`), ['mock-local/fake-1'],
+    `modelo do provedor conectado aparece: ${JSON.stringify(models.json.data)}`);
+  const providers = await ctx.req('GET', `/api/provider?${loc}`);
+  assert.deepEqual(providers.json.data.map((p) => p.id), ['mock-local']);
+
+  // Remover some do catálogo na releitura seguinte.
+  const integration = await ctx.req('GET', '/api/integration');
+  const credentialId = integration.json.data[0].connections[0].id;
+  const remove = await ctx.req('DELETE', `/api/credential/${credentialId}`);
+  assert.equal(remove.status, 204, remove.text);
+  const afterRemove = await ctx.req('GET', `/api/model?${loc}`);
+  assert.deepEqual(afterRemove.json.data, [], 'removido some do catálogo');
+});
+
+test('packages do Pi: listar, instalar e remover pelo endpoint autenticado', async (t) => {
+  const ctx = await startBridge(t, { piBin: join(HERE, 'fixtures', 'fake-pi-cli.mjs') });
+  const empty = await ctx.req('GET', '/api/pi/packages');
+  assert.deepEqual(empty.json.data.packages, []);
+  const noAuth = await ctx.req('GET', '/api/pi/packages', { noAuth: true });
+  assert.equal(noAuth.status, 401, 'packages exige auth');
+
+  const install = await ctx.req('POST', '/api/pi/packages', { body: { source: 'npm:pi-subagents' } });
+  assert.equal(install.status, 200, install.text);
+  assert.equal(install.json.data.source, 'npm:pi-subagents');
+  const listed = await ctx.req('GET', '/api/pi/packages');
+  assert.deepEqual(listed.json.data.packages.map((p) => p.source), ['npm:pi-subagents']);
+
+  const injection = await ctx.req('POST', '/api/pi/packages', { body: { source: 'npm:x; rm -rf /' } });
+  assert.equal(injection.status, 400);
+  assert.equal(injection.json.kind, 'pi_package');
+
+  const remove = await ctx.req('DELETE', '/api/pi/packages', { body: { source: 'npm:pi-subagents' } });
+  assert.equal(remove.status, 200, remove.text);
+  const after = await ctx.req('GET', '/api/pi/packages');
+  assert.deepEqual(after.json.data.packages, []);
+});
+
+test('Pi real + package local: instala pelo endpoint, aparece nos instalados, remove', { skip: !existsSync(REAL_PI) && 'pi real não instalado' }, async (t) => {
+  const ctx = await startBridge(t, {
+    piBin: REAL_PI,
+    env: { PI_OFFLINE: '1' },
+    setup: async (root, cwd) => {
+      await mkdir(join(cwd, 'demo-pkg', 'skills', 'demo'), { recursive: true });
+      await writeFile(join(cwd, 'demo-pkg', 'package.json'),
+        JSON.stringify({ name: 'demo-pkg', version: '1.0.0', keywords: ['pi-package'] }));
+      await writeFile(join(cwd, 'demo-pkg', 'skills', 'demo', 'SKILL.md'),
+        '---\nname: demo\ndescription: demo skill\n---\nOi\n');
+    },
+  });
+  const install = await ctx.req('POST', '/api/pi/packages', { body: { source: './demo-pkg' } });
+  assert.equal(install.status, 200, install.text);
+  const listed = await ctx.req('GET', '/api/pi/packages');
+  assert.equal(listed.json.data.packages.length, 1, JSON.stringify(listed.json.data));
+  assert.match(listed.json.data.packages[0].source, /demo-pkg/);
+  const settings = JSON.parse(await readFile(join(ctx.root, 'agent', 'settings.json'), 'utf8'));
+  assert.equal(settings.packages.length, 1, 'settings.json do Pi registrou o package');
+
+  const remove = await ctx.req('DELETE', '/api/pi/packages', { body: { source: './demo-pkg' } });
+  assert.equal(remove.status, 200, remove.text);
+  const after = await ctx.req('GET', '/api/pi/packages');
+  assert.deepEqual(after.json.data.packages, []);
 });

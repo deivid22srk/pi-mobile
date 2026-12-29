@@ -195,7 +195,7 @@ class VoiceServerPickerTests {
         shared.read {
             assertEquals(VoiceKeySource.OpenCode, settings.keySource)
             assertEquals("Key on Your Server", settings.keyRowTitle)
-            assertEquals("OpenCode", settings.keyBadgeTitle)
+            assertEquals("Pi", settings.keyBadgeTitle)
             assertEquals("Calls are billed to your Pi workspace.", settings.keySource.footer)
 
         }

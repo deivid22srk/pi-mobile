@@ -21,6 +21,11 @@ phone (Pi Mobile)  ⇄  pi-mobile-bridge (your machine)  ⇄  pi --mode rpc
 
 1. Install Pi on your computer and log in to a provider there:
    `npm install -g @earendil-works/pi-coding-agent`, then `pi` and `/login`.
+   (Or skip `/login`: after pairing, add a custom provider with base URL,
+   API key, and model IDs in the app under Settings › Connections. Pi
+   packages — subagents, web access, and more from pi.dev/packages — install
+   from Settings › Packages, with an explicit confirmation, since a package
+   runs third-party code on the bridge host.)
 2. Start the bridge on the same machine:
 
    ```sh
@@ -38,6 +43,33 @@ phone (Pi Mobile)  ⇄  pi-mobile-bridge (your machine)  ⇄  pi --mode rpc
    address manually; the username is `pi`).
 
 Need a fresh pairing code later? Run `pi-mobile-bridge --pair`.
+
+## Termux (Android, everything on the same phone)
+
+Pi and the bridge can run on the phone itself, in Termux; pair the app with
+`127.0.0.1:49374`. First install:
+
+Install Pi first with `curl -fsSL https://pi.dev/install.sh | sh`, then:
+
+```sh
+cd ~
+pkg install -y git
+git clone https://github.com/deivid22srk/pi-mobile.git
+cd pi-mobile/bridge
+export PATH="$HOME/.local/bin:$PATH"
+pi --version
+termux-wake-lock
+node bin/pi-mobile-bridge.mjs
+```
+
+(No Pi yet and prefer npm? `pkg install -y nodejs` and
+`npm install -g --ignore-scripts @earendil-works/pi-coding-agent` also work.)
+
+Next times, just this:
+
+```sh
+cd ~/pi-mobile/bridge && export PATH="$HOME/.local/bin:$PATH" && termux-wake-lock && node bin/pi-mobile-bridge.mjs
+```
 
 ## Subagents
 

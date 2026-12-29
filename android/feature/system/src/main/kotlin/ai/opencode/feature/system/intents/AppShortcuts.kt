@@ -43,17 +43,17 @@ object OpenCodeShortcuts {
     data class AppShortcut(val shortTitle: String, val symbol: SFSymbol, val phrases: List<String>)
 
     val appShortcuts = listOf(
-        AppShortcut("Ask OpenCode", SFSymbol.TextBubble, listOf("Ask OpenCode", "Send a message to OpenCode", "Tell OpenCode")),
+        AppShortcut("Ask Pi Mobile", SFSymbol.TextBubble, listOf("Ask Pi Mobile", "Send a message to Pi Mobile", "Tell Pi Mobile")),
         AppShortcut(
             "Start Voice Call", SFSymbol.Waveform,
-            listOf("Start a voice call in OpenCode", "Call OpenCode", "Talk to OpenCode", "Call OpenCode about <session>"),
+            listOf("Start a voice call in Pi Mobile", "Call Pi Mobile", "Talk to Pi Mobile", "Call Pi Mobile about <session>"),
         ),
-        AppShortcut("Background Call", SFSymbol.ButtonProgrammable, listOf("Start a background call in OpenCode")),
+        AppShortcut("Background Call", SFSymbol.ButtonProgrammable, listOf("Start a background call in Pi Mobile")),
         AppShortcut(
             "New Session", SFSymbol.SquareAndPencil,
-            listOf("New OpenCode session", "Start a new session in OpenCode", "New OpenCode session in <project>"),
+            listOf("New Pi Mobile session", "Start a new session in Pi Mobile", "New Pi Mobile session in <project>"),
         ),
-        AppShortcut("Open Session", SFSymbol.BubbleLeft, listOf("Open <session> in OpenCode", "Show <session> in OpenCode")),
+        AppShortcut("Open Session", SFSymbol.BubbleLeft, listOf("Open <session> in Pi Mobile", "Show <session> in Pi Mobile")),
     )
 
     sealed interface Feature {

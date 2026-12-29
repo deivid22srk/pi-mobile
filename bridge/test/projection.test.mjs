@@ -23,6 +23,7 @@ import {
   projectSession,
   projectSubagentMessages,
   promptFileNotes,
+  withDnsHint,
 } from "../src/projection.mjs";
 
 const T0 = Date.parse("2026-12-29T10:00:00.000Z");
@@ -523,4 +524,49 @@ test("extractPromptImages + promptFileNotes", () => {
     "Attached file: `/repo/a.kt`",
     "Attached file: `media:" + "c".repeat(64) + "`",
   ]);
+});
+
+test("withDnsHint: ENOTFOUND ganha dica PT-BR sem esconder o erro; resto intacto", () => {
+  const hinted = withDnsHint("502 ENOTFOUND api.exemplo.com");
+  assert.ok(hinted.startsWith("502 ENOTFOUND api.exemplo.com"), "erro original preservado");
+  assert.match(hinted, /MagicDNS/);
+  assert.equal(withDnsHint(hinted), hinted, "dica não duplica");
+  assert.match(withDnsHint("getaddrinfo EAI_AGAIN api.exemplo.com"), /DNS/);
+  assert.equal(withDnsHint("401 Unauthorized"), "401 Unauthorized");
+  // E na projeção do erro do provedor:
+  const [msg] = projectMessages([{
+    type: "message", id: "e1", timestamp: iso(T0),
+    message: {
+      role: "assistant", content: [], stopReason: "error",
+      errorMessage: "fetch failed: getaddrinfo ENOTFOUND api.exemplo.com",
+      provider: "x", model: "y", timestamp: T0,
+    },
+  }], {});
+  assert.equal(msg.error.type, "provider.error");
+  assert.match(msg.error.message, /ENOTFOUND/);
+  assert.match(msg.error.message, /MagicDNS/);
+});
+
+test("projectMessages: texto intermediário + toolCall na mesma mensagem, ordem preservada", () => {
+  const entries = [
+    { type: "message", id: "a1", timestamp: iso(T0), message: {
+      role: "assistant", stopReason: "toolUse", provider: "x", model: "y", timestamp: T0,
+      content: [
+        { type: "text", text: "Vou verificar." },
+        { type: "toolCall", id: "call_1", name: "bash", arguments: { command: "echo um" } },
+      ],
+    } },
+    { type: "message", id: "t1", timestamp: iso(T0), message: {
+      role: "toolResult", toolCallId: "call_1", toolName: "bash",
+      content: [{ type: "text", text: "um\n" }], isError: false, timestamp: T0,
+    } },
+    { type: "message", id: "a2", timestamp: iso(T0), message: {
+      role: "assistant", stopReason: "stop", provider: "x", model: "y", timestamp: T0,
+      content: [{ type: "text", text: "Pronto." }],
+    } },
+  ];
+  const out = projectMessages(entries, {});
+  assert.deepEqual(out.map((m) => (m.content ?? []).map((p) => p.type)), [["text", "tool"], ["text"]]);
+  assert.equal(out[0].content[0].text, "Vou verificar.");
+  assert.equal(out[0].content[1].state.status, "completed");
 });

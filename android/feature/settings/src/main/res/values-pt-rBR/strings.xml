@@ -57,8 +57,8 @@
     <string name="settings_notifications_level_all">Tudo</string>
     <string name="settings_notifications_level_attention">Só quando precisar de mim</string>
     <string name="settings_notifications_off_footer">Receba uma notificação quando uma sessão terminar, fizer uma pergunta ou precisar de permissão.</string>
-    <string name="settings_notifications_blocked_footer">As notificações do OpenCode estão desativadas nas configurações do Android.</string>
-    <string name="settings_notifications_unsupported_footer">Este servidor não tem suporte a notificações. Atualize o OpenCode no seu computador.</string>
+    <string name="settings_notifications_blocked_footer">As notificações do Pi estão desativadas nas configurações do Android.</string>
+    <string name="settings_notifications_unsupported_footer">Este servidor não tem suporte a notificações. Atualize o Pi no seu computador.</string>
     <string name="settings_notifications_open_android_settings">Abrir configurações do Android</string>
 
     <!-- Sessions -->
@@ -133,7 +133,7 @@
     <string name="settings_connections_connect_title">Conectar %1$s</string>
     <string name="settings_connections_methods_description">Escolha como conectar %1$s.</string>
     <string name="settings_connections_environment_only">%1$s está configurado com variáveis de ambiente em %2$s. Não há nada para conectar deste %3$s.</string>
-    <string name="settings_connections_key_description">Digite sua chave de API de %1$s para usar modelos de %1$s no OpenCode.</string>
+    <string name="settings_connections_key_description">Digite sua chave de API de %1$s para usar modelos de %1$s no Pi.</string>
     <string name="settings_connections_key_label">Chave de API de %1$s</string>
     <string name="settings_connections_continue">Continuar</string>
     <string name="settings_connections_skip">Pular</string>
@@ -190,9 +190,9 @@
     <!-- Voice › Delegator -->
     <string name="settings_delegator_title">Delegador</string>
     <string name="settings_delegator_other_server_note">“%1$s” está em outro servidor. Escolha uma opção neste servidor ou troque de servidor.</string>
-    <string name="settings_delegator_mode_footer">O modo integrado usa a OpenAI, sem uma sessão. O modo Sessão do OpenCode funciona em uma sessão no seu servidor.</string>
+    <string name="settings_delegator_mode_footer">O modo integrado usa a OpenAI, sem uma sessão. O modo Sessão do Pi funciona em uma sessão no seu servidor.</string>
     <string name="settings_delegator_built_in">Integrado</string>
-    <string name="settings_delegator_opencode_session">Sessão do OpenCode</string>
+    <string name="settings_delegator_opencode_session">Sessão do Pi</string>
     <string name="settings_delegator_target_header">Sessão de destino</string>
     <string name="settings_delegator_target_footer">Automático usa uma sessão “Voz” neste servidor. Sessão em exibição usa a que está na tela.</string>
     <string name="settings_delegator_automatic">Automático</string>
@@ -320,12 +320,32 @@
     <!-- Pairing scanner -->
     <string name="settings_pairing_paste">Colar</string>
     <string name="settings_pairing_no_camera_title">Nenhuma câmera disponível</string>
-    <string name="settings_pairing_no_camera_message">Copie o link que `opencode pair` exibe no computador e cole aqui.</string>
+    <string name="settings_pairing_no_camera_message">Copie o link que o `pi-mobile-bridge` exibe no computador e cole aqui.</string>
     <string name="settings_pairing_camera_off_title">Acesso à câmera desativado</string>
-    <string name="settings_pairing_camera_off_message">Permita o acesso à câmera nas configurações para digitalizar o código QR ou cole o link que `opencode pair` exibe.</string>
+    <string name="settings_pairing_camera_off_message">Permita o acesso à câmera nas configurações para digitalizar o código QR ou cole o link que o `pi-mobile-bridge` exibe.</string>
     <string name="settings_pairing_nothing_to_paste_title">Nada para colar</string>
-    <string name="settings_pairing_nothing_to_paste_message">Não há link de emparelhamento na área de transferência. Copie o link que opencode pair exibe e tente novamente.</string>
+    <string name="settings_pairing_nothing_to_paste_message">Não há link de emparelhamento na área de transferência. Copie o link que o pi-mobile-bridge exibe e tente novamente.</string>
     <string name="settings_pairing_point_camera">Aponte a câmera para o código QR</string>
     <string name="settings_pairing_paste_link">Colar link de emparelhamento</string>
-    <string name="settings_pairing_computer_hint">No computador, abra Configurações → Emparelhamento no OpenCode ou execute %1$s em um terminal.</string>
+    <string name="settings_pairing_computer_hint">No computador, execute %1$s em um terminal.</string>
+    <string name="settings_packages_title">Packages do Pi</string>
+    <string name="settings_packages_installed_header">Instalados</string>
+    <string name="settings_packages_installed_none">Nenhum package instalado ainda.</string>
+    <string name="settings_packages_load_failed_title">Não foi possível carregar os packages</string>
+    <string name="settings_packages_catalog_header">Galeria</string>
+    <string name="settings_packages_search_placeholder">Buscar packages</string>
+    <string name="settings_packages_catalog_none">Nenhum package encontrado.</string>
+    <string name="settings_packages_catalog_failed_title">Não foi possível carregar a galeria</string>
+    <string name="settings_packages_install">Instalar</string>
+    <string name="settings_packages_installed_badge">Instalado</string>
+    <string name="settings_packages_manual_header">Instalar pela fonte</string>
+    <string name="settings_packages_manual_placeholder">npm:pi-subagents</string>
+    <string name="settings_packages_manual_footer">Fontes: npm:&lt;nome&gt;, git:&lt;host&gt;/&lt;repo&gt;, URL https de um repositório git ou caminho local no host da ponte.</string>
+    <string name="settings_packages_confirm_install_title">Instalar %1$s?</string>
+    <string name="settings_packages_confirm_install_message">Fonte: %1$s\n\nUm package do Pi executa código de terceiros no host da ponte com as suas permissões. Instale apenas packages em que você confia.</string>
+    <string name="settings_packages_confirm_remove_title">Remover %1$s?</string>
+    <string name="settings_packages_confirm_remove_message">Fonte: %1$s\n\nO package deixa de carregar em novas sessões. Os arquivos dele são removidos do host da ponte.</string>
+    <string name="settings_packages_busy">Trabalhando em %1$s…</string>
+    <string name="settings_packages_footer">Packages carregam em novas sessões. Uma sessão já em andamento pode precisar ser reiniciada para pegar a mudança.</string>
+    <string name="settings_packages_version">v%1$s</string>
 </resources>

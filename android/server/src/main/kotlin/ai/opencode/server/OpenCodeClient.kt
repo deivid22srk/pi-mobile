@@ -45,6 +45,10 @@ import ai.opencode.server.live.requestModelCatalog
 import ai.opencode.server.live.requestMoveSession
 import ai.opencode.server.live.requestMoveToBackground
 import ai.opencode.server.live.requestPendingInputs
+import ai.opencode.server.live.requestPiPackageCatalog
+import ai.opencode.server.live.requestPiPackages
+import ai.opencode.server.live.requestInstallPiPackage
+import ai.opencode.server.live.requestRemovePiPackage
 import ai.opencode.server.live.requestPrimaryAgents
 import ai.opencode.server.live.requestRedeemPairing
 import ai.opencode.server.live.requestRenameSession
@@ -107,6 +111,9 @@ import ai.opencode.server.model.OpenCodeOAuthStatus
 import ai.opencode.server.model.OpenCodeOutgoingAttachment
 import ai.opencode.server.model.OpenCodePendingInput
 import ai.opencode.server.model.OpenCodePendingRequests
+import ai.opencode.server.model.PiCatalogPackage
+import ai.opencode.server.model.PiInstalledPackage
+import ai.opencode.server.model.PiPackageResult
 import ai.opencode.server.model.OpenCodePermissionReply
 import ai.opencode.server.model.OpenCodeRunMessagesPage
 import ai.opencode.server.model.OpenCodeServerCapabilities
@@ -272,6 +279,14 @@ data class OpenCodeClient(
     val activateCredential: suspend (server: OpenCodeServer, credentialID: String) -> Unit,
     val renameCredential: suspend (server: OpenCodeServer, credentialID: String, label: String) -> Unit,
     val removeCredential: suspend (server: OpenCodeServer, credentialID: String) -> Unit,
+    /** Settings › Packages: Pi packages installed on the bridge host (`GET /api/pi/packages`). */
+    val piPackages: suspend (server: OpenCodeServer) -> List<PiInstalledPackage>,
+    /** The Pi package gallery via npm, filtered by `query` (`GET /api/pi/packages/catalog`). */
+    val piPackageCatalog: suspend (server: OpenCodeServer, query: String) -> List<PiCatalogPackage>,
+    /** Installs a Pi package on the bridge host; runs third-party code there. Never call without the person's confirmation. */
+    val installPiPackage: suspend (server: OpenCodeServer, source: String) -> PiPackageResult,
+    /** Removes a Pi package from the bridge host (`DELETE /api/pi/packages`). */
+    val removePiPackage: suspend (server: OpenCodeServer, source: String) -> PiPackageResult,
     /** Skills available in `directory` (`GET /api/skill`). */
     val skills: suspend (server: OpenCodeServer, directory: String?) -> List<OpenCodeAutocompleteSkill>,
     /** Subagents available in `directory` (`GET /api/agent`). */
@@ -419,6 +434,10 @@ data class OpenCodeClient(
             activateCredential = ::requestActivateCredential,
             renameCredential = ::requestRenameCredential,
             removeCredential = ::requestRemoveCredential,
+            piPackages = ::requestPiPackages,
+            piPackageCatalog = ::requestPiPackageCatalog,
+            installPiPackage = ::requestInstallPiPackage,
+            removePiPackage = ::requestRemovePiPackage,
             skills = ::requestSkills,
             agents = ::requestAgents,
             primaryAgents = ::requestPrimaryAgents,
@@ -519,6 +538,10 @@ data class OpenCodeClient(
                     activateCredential = { _, _ -> },
                     renameCredential = { _, _, _ -> },
                     removeCredential = { _, _ -> },
+                    piPackages = { emptyList() },
+                    piPackageCatalog = { _, _ -> emptyList() },
+                    installPiPackage = { _, source -> PiPackageResult(source, "") },
+                    removePiPackage = { _, source -> PiPackageResult(source, "") },
                     skills = { _, _ -> emptyList() },
                     agents = { _, _ -> emptyList() },
                     primaryAgents = { _, _ -> emptyList() },

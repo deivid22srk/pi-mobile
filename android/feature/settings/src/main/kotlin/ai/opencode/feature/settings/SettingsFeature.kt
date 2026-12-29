@@ -40,6 +40,8 @@ sealed interface SettingsPage {
     data object Sessions : SettingsPage
     /** Settings › Connections: the server's providers and their connections. */
     data object Connections : SettingsPage
+    /** Settings › Packages: Pi packages on the bridge host. */
+    data object Packages : SettingsPage
     /** Settings › Connections › Add Provider. */
     data object AddProvider : SettingsPage
     /** Settings › Models (experimental `hideModels`). */
@@ -107,6 +109,7 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
         val whatsNew: WhatsNewFeature.State = WhatsNewFeature.State(),
         val serverDetails: ServerDetailsFeature.State? = null,
         val connections: ConnectionsFeature.State? = null,
+        val packages: PiPackagesFeature.State? = null,
         val modelVisibility: ModelVisibilityFeature.State? = null,
         val voice: VoiceSettingsFeature.State = VoiceSettingsFeature.State(),
     ) {
@@ -162,6 +165,7 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
         data class WhatsNew(val action: WhatsNewFeature.Action) : Action
         data class ServerDetails(val action: ServerDetailsFeature.Action) : Action
         data class Connections(val action: ConnectionsFeature.Action) : Action
+        data class Packages(val action: PiPackagesFeature.Action) : Action
         data class ModelVisibility(val action: ModelVisibilityFeature.Action) : Action
         data class Voice(val action: VoiceSettingsFeature.Action) : Action
 
@@ -219,26 +223,34 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
         ifLet(
             parent = ifLet(
                 parent = ifLet(
-                    parent = core,
-                    state = { it.serverDetails },
-                    setState = { s, c -> s.copy(serverDetails = c) },
-                    action = { (it as? Action.ServerDetails)?.action },
-                    embed = { Action.ServerDetails(it) },
-                    child = ServerDetailsFeature(),
+                    parent = ifLet(
+                        parent = core,
+                        state = { it.serverDetails },
+                        setState = { s, c -> s.copy(serverDetails = c) },
+                        action = { (it as? Action.ServerDetails)?.action },
+                        embed = { Action.ServerDetails(it) },
+                        child = ServerDetailsFeature(),
+                        childID = { it.server.persistenceID },
+                    ),
+                    state = { it.connections },
+                    setState = { s, c -> s.copy(connections = c) },
+                    action = { (it as? Action.Connections)?.action },
+                    embed = { Action.Connections(it) },
+                    child = ConnectionsFeature(),
                     childID = { it.server.persistenceID },
                 ),
-                state = { it.connections },
-                setState = { s, c -> s.copy(connections = c) },
-                action = { (it as? Action.Connections)?.action },
-                embed = { Action.Connections(it) },
-                child = ConnectionsFeature(),
+                state = { it.modelVisibility },
+                setState = { s, c -> s.copy(modelVisibility = c) },
+                action = { (it as? Action.ModelVisibility)?.action },
+                embed = { Action.ModelVisibility(it) },
+                child = ModelVisibilityFeature(),
                 childID = { it.server.persistenceID },
             ),
-            state = { it.modelVisibility },
-            setState = { s, c -> s.copy(modelVisibility = c) },
-            action = { (it as? Action.ModelVisibility)?.action },
-            embed = { Action.ModelVisibility(it) },
-            child = ModelVisibilityFeature(),
+            state = { it.packages },
+            setState = { s, c -> s.copy(packages = c) },
+            action = { (it as? Action.Packages)?.action },
+            embed = { Action.Packages(it) },
+            child = PiPackagesFeature(),
             childID = { it.server.persistenceID },
         ),
     )
@@ -273,6 +285,9 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
             if (serverChanged && next.connections != null) {
                 next = next.copy(connections = action.server?.let { ConnectionsFeature.State(it) })
             }
+            if (serverChanged && next.packages != null) {
+                next = next.copy(packages = action.server?.let { PiPackagesFeature.State(it) })
+            }
             Reduced(
                 next,
                 if (serverChanged) {
@@ -280,6 +295,7 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
                         leaveServerDetails(state.serverDetails),
                         if (next.modelVisibility != null) Effect.send(Action.ModelVisibility(ModelVisibilityFeature.Action.Task)) else Effect.none(),
                         if (next.connections != null) Effect.send(Action.Connections(ConnectionsFeature.Action.Task)) else Effect.none(),
+                        if (next.packages != null) Effect.send(Action.Packages(PiPackagesFeature.Action.Task)) else Effect.none(),
                     )
                 } else {
                     Effect.none()
@@ -295,7 +311,7 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
         )
         is Action.Settings -> Reduced(state)
         is Action.WhatsNew -> whatsNew(state, action.action)
-        is Action.ServerDetails, is Action.ModelVisibility, is Action.Voice -> Reduced(state)
+        is Action.ServerDetails, is Action.ModelVisibility, is Action.Voice, is Action.Packages -> Reduced(state)
         is Action.Connections -> {
             val child = action.action
             val connected = child is ConnectionsFeature.Action.ConnectFinished && child.status == OpenCodeOAuthStatus.Complete
@@ -339,6 +355,10 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
                 if (server != null && next.modelVisibility?.server?.persistenceID != server.persistenceID) {
                     next = next.copy(modelVisibility = ModelVisibilityFeature.State(server))
                 }
+            SettingsPage.Packages ->
+                if (server != null && next.packages?.server?.persistenceID != server.persistenceID) {
+                    next = next.copy(packages = PiPackagesFeature.State(server))
+                }
             else -> Unit
         }
         return Reduced(next)
@@ -349,6 +369,7 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
         var next = state.copy(path = path)
         if (SettingsPage.ServerDetails !in path) next = next.copy(serverDetails = null)
         if (SettingsPage.Connections !in path) next = next.copy(connections = null)
+        if (SettingsPage.Packages !in path) next = next.copy(packages = null)
         if (path.none { it == SettingsPage.Models || it is SettingsPage.ModelProvider }) next = next.copy(modelVisibility = null)
         var effect: Effect<Action> = Effect.none()
         if (SettingsPage.CallVoicePicker in state.path && SettingsPage.CallVoicePicker !in path) {

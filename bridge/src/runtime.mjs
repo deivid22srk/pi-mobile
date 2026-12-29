@@ -24,11 +24,17 @@ import {
   projectModel,
   projectSession,
   projectSubagentMessages,
+  withDnsHint,
 } from './projection.mjs';
+import { CUSTOM_PROVIDER_INTEGRATION_ID, CustomProviderStore } from './custom-providers.mjs';
+import { PiPackageStore } from './pi-packages.mjs';
 import { HttpError, isPlainObject, nowMs, randomId, sha256Hex, truncate } from './util.mjs';
 
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-const CATALOG_TTL_MS = 30_000;
+// Catálogo: spawn efêmero do Pi custa segundos (Termux), então TTL longo +
+// stale-while-revalidate; invalidação explícita (connect/remove de
+// provedor) força a próxima leitura a esperar o catálogo fresco.
+const CATALOG_TTL_MS = 5 * 60_000;
 const MAX_ADMITTED_PER_SESSION = 200;
 
 function shortHash(s) {
@@ -64,12 +70,15 @@ export class BridgeRuntime {
     this.forms = new Map();
     this.shells = new Map();
     this.catalogCache = new Map(); // cwd -> {at, models, commands, state}
+    this.customProviders = new CustomProviderStore(config.agentDir);
+    this.piPackages = new PiPackageStore(config);
     this.state = {
       archived: {}, viewed: {}, revert: {}, agent: {}, titles: {},
       created: {}, admitted: {}, pendingModel: {}, notices: {},
       deletedVirtual: {}, rootForks: {},
     };
     this._catalogInflight = new Map(); // cwd -> Promise (dedupe de catálogo)
+    this._catalogEpoch = 0; // invalidação sobe a geração: refresh velho não grava cache nem é reusado
     this._admitting = new Map(); // `${sessionId}|${promptId}` -> Promise
     this._spawning = new Map(); // sessionId -> Promise<active> (dedupe de spawn)
     this._saveChain = Promise.resolve(); // serializa saveState
@@ -162,10 +171,13 @@ export class BridgeRuntime {
       }
     } catch { /* estado novo */ }
     await this.refreshSessions({ force: true });
+    // Pré-aquece o catálogo em background: spawn do Pi custa segundos e o
+    // seletor de modelos não pode ser quem paga esse custo na primeira vez.
+    this.catalog(this.config.defaultCwd).catch(() => {});
     this._reaper = setInterval(() => {
       const cutoff = nowMs() - 10 * 60_000;
       for (const [id, a] of this.active) {
-        if (!a.busy && (a.lastUsedAt ?? 0) < cutoff) this.stopProcess(id).catch(() => {});
+        if (!a.busy && (a.lastUsedAt ?? 0) < cutoff) this.stopProcess(id, { onlyIfIdle: true, expected: a }).catch(() => {});
       }
     }, 60_000);
     this._reaper.unref?.();
@@ -347,12 +359,24 @@ export class BridgeRuntime {
     return s?.kind === 'virtual' && (s.status === 'running' || s.status === 'pending');
   }
 
+  /**
+   * Título exibido: nome da sessão se houver; senão derivado da primeira
+   * mensagem do usuário (truncado) — sessão real sem nome não pode virar
+   * "Sem título" na lista tendo conversa. Sem mensagem, sem título.
+   */
+  sessionTitle(session) {
+    const named = typeof session.title === 'string' ? session.title.trim() : '';
+    if (named) return named;
+    const first = String(session.firstUserText ?? '').replace(/\s+/g, ' ').trim();
+    return first ? truncate(first, 60) : null;
+  }
+
   sessionPayload(session) {
     const a = this.active.get(session.id);
     return projectSession({
       id: session.id,
       cwd: session.cwd,
-      title: session.title ?? undefined,
+      title: this.sessionTitle(session) ?? undefined,
       createdMs: session.createdMs,
       updatedMs: session.updatedMs || session.createdMs || nowMs(),
       parentID: session.parentID ?? undefined,
@@ -541,6 +565,12 @@ export class BridgeRuntime {
     const active = {
       sessionId: session.id, proc, busy: false, busySince: null, idleMs: null, executionStarted: false,
       inbox: [], current: null, toolCalls: new Map(), lastStopReason: null,
+      // Mensagens assistant/toolResult já anunciadas via SSE neste processo,
+      // p/ o transcript REST nunca ficar atrás do ao vivo (scan do arquivo
+      // tem throttle/cache e o app relê ~200ms após cada step.ended; sem
+      // isto a linha de texto intermediário já encerrada some na
+      // reconciliação e só ficam os grupos de ferramentas).
+      liveAssistant: [], liveToolResults: new Map(),
       lastError: null, waiters: [], pendingCompact: false, pendingMove: null,
       nextAssistantIndex: this.transcriptMeta(session).filter((m) => m.role === 'assistant').length,
       lastUsedAt: nowMs(),
@@ -597,11 +627,16 @@ export class BridgeRuntime {
     return active;
   }
 
-  async stopProcess(sessionId) {
+  async stopProcess(sessionId, { onlyIfIdle = false, expected = null } = {}) {
     const a = this.active.get(sessionId);
-    if (!a) return;
+    if (!a) return false;
+    // Reconferência atômica: quem filtrou "ocioso" pode ter perdido a corrida
+    // para um prompt que começou no meio (install de package leva minutos).
+    if (expected && a !== expected) return false;
+    if (onlyIfIdle && a.busy) return false;
     this.active.delete(sessionId);
     await a.proc.shutdown().catch(() => {});
+    return true;
   }
 
   resolveWaiters(active) {
@@ -682,7 +717,10 @@ export class BridgeRuntime {
   }
 
   async transcript(session) {
-    await this.refreshSessions();
+    // Com processo vivo, o arquivo pode ter acabado de ganhar entries:
+    // scan forçado (cache de parse torna o custo só stat) p/ o REST não
+    // ficar atrás dos eventos SSE já emitidos.
+    await this.refreshSessions({ force: this.active.has(session.id) });
     const fresh = this.sessions.get(session.id) ?? session;
     const meta = this.transcriptMeta(fresh);
     const { byMetaIndex, unmatched } = this.matchAdmitted(fresh, meta);
@@ -724,6 +762,33 @@ export class BridgeRuntime {
       occurrence.set(m.role, occ + 1);
       return { ...msg, id: this.wireMessageId(fresh.id, m.role, occ) };
     });
+
+    // Mensagens assistant anunciadas via SSE que o arquivo ainda não
+    // reflete (scan atrasado): entram projetadas com o MESMO wireId do
+    // ao vivo, na ordem; quando o arquivo alcança, a cópia ao vivo é
+    // podada. Sem isto, texto intermediário (antes de tool calls) some
+    // na reconciliação do app e só restam os grupos de ferramentas.
+    const liveActive = this.active.get(fresh.id);
+    if (liveActive?.liveAssistant?.length) {
+      const present = new Set(messages.map((m) => m.id));
+      liveActive.liveAssistant = liveActive.liveAssistant.filter((m) => !present.has(m.wireId));
+      for (const live of liveActive.liveAssistant) {
+        const entries = [{ type: 'message', message: live.message }];
+        for (const block of Array.isArray(live.message.content) ? live.message.content : []) {
+          const result = block?.type === 'toolCall'
+            ? liveActive.liveToolResults.get(block.id)
+            : null;
+          if (result) entries.push({ type: 'message', message: result });
+        }
+        const [projected] = projectMessages(entries, {
+          sessionID: fresh.id,
+          busy: !!liveActive.busy,
+          idle: !liveActive.busy,
+          toolMeta: this.toolMetaFor(fresh),
+        });
+        if (projected) messages.push({ ...projected, id: live.wireId });
+      }
+    }
 
     // Prompt admitido ainda não persistido: visível já (read-back do app).
     const active = this.active.get(fresh.id);
@@ -962,6 +1027,9 @@ export class BridgeRuntime {
       }
     }
     this.saveStateSoon();
+    // Modelo trocado: catálogo expira (SWR devolve o atual e refresca em
+    // background; default/state podem ter mudado no Pi).
+    for (const entry of this.catalogCache.values()) entry.at = 0;
     this.emit('session.model.selected', { sessionID: session.id });
     this.emit('model.updated', {});
   }
@@ -1447,7 +1515,7 @@ export class BridgeRuntime {
 
   addNotice(sessionId, text, source = 'pi') {
     const list = this.state.notices[sessionId] ?? [];
-    list.push({ id: randomId('msg'), text: truncate(String(text), 2000), source, at: nowMs() });
+    list.push({ id: randomId('msg'), text: truncate(withDnsHint(String(text)), 2000), source, at: nowMs() });
     this.state.notices[sessionId] = list.slice(-50);
     this.saveStateSoon();
     this.emit('session.synthetic', { sessionID: sessionId });
@@ -1458,61 +1526,167 @@ export class BridgeRuntime {
   async catalog(cwd = this.config.defaultCwd) {
     const cached = this.catalogCache.get(cwd);
     if (cached && nowMs() - cached.at < CATALOG_TTL_MS) return cached;
-    // Dedupe em voo: rotas de catálogo em paralelo compartilham 1 spawn.
-    const inflight = this._catalogInflight.get(cwd);
-    if (inflight) return inflight;
-    const promise = this.catalogInner(cwd);
-    this._catalogInflight.set(cwd, promise);
-    try { return await promise; } finally {
-      if (this._catalogInflight.get(cwd) === promise) this._catalogInflight.delete(cwd);
+    if (cached) {
+      // Stale-while-revalidate: vencido retorna na hora (seletor não gira
+      // segundos esperando spawn) e atualiza em background. Invalidação
+      // explícita limpa o cache, então pós-connect nunca cai aqui.
+      this.refreshCatalog(cwd).catch(() => {});
+      return cached;
     }
+    return this.refreshCatalog(cwd);
   }
 
-  async catalogInner(cwd = this.config.defaultCwd) {
-    const cached = this.catalogCache.get(cwd);
-    if (cached && nowMs() - cached.at < CATALOG_TTL_MS) return cached;
-    // Reusa processo ativo daquele cwd se houver; senão efêmero --no-session.
-    let proc = null;
-    let ephemeral = null;
-    for (const [sessionId, a] of this.active) {
-      if (a.proc.alive && this.sessions.get(sessionId)?.cwd === cwd) { proc = a.proc; break; }
-    }
-    if (!proc) {
-      const args = ['--mode', 'rpc', '--no-session', '--session-dir', this.config.sessionDir];
-      if (this.config.agentDir) args.push('--agent-dir', this.config.agentDir);
-      args.push(...this.commonPiArgs());
-      ephemeral = new PiProcess({
-        bin: this.config.piBin, args,
-        cwd: existsSync(cwd) ? cwd : this.config.defaultCwd,
-        env: this.piEnv(),
-      });
-      ephemeral.start();
-      proc = ephemeral;
-    }
+  /** Busca fresca (dedupe em voo: rotas em paralelo compartilham 1 spawn). */
+  refreshCatalog(cwd = this.config.defaultCwd) {
+    const inflight = this._catalogInflight.get(cwd);
+    if (inflight) return inflight;
+    const promise = this.catalogInner(cwd, this._catalogEpoch);
+    this._catalogInflight.set(cwd, promise);
+    const done = () => {
+      if (this._catalogInflight.get(cwd) === promise) this._catalogInflight.delete(cwd);
+    };
+    promise.then(done, done);
+    return promise;
+  }
+
+  async catalogInner(cwd = this.config.defaultCwd, epoch = this._catalogEpoch) {
+    // Sempre processo efêmero novo, NUNCA o processo vivo de uma sessão:
+    // ele carregou models.json/login na subida e responderia catálogo
+    // velho (vazio) depois de conectar provedor ou logar no host.
+    const args = ['--mode', 'rpc', '--no-session', '--session-dir', this.config.sessionDir];
+    if (this.config.agentDir) args.push('--agent-dir', this.config.agentDir);
+    args.push(...this.commonPiArgs());
+    const proc = new PiProcess({
+      bin: this.config.piBin, args,
+      cwd: existsSync(cwd) ? cwd : this.config.defaultCwd,
+      env: this.piEnv(),
+    });
+    proc.start();
     try {
-      let failed = false;
-      const guard = (fallback) => (err) => { failed = true; return fallback; };
+      let modelsFailed = false;
       const [modelsData, commandsData, state] = await Promise.all([
-        proc.command('get_available_models', {}, { timeoutMs: 30_000 }).catch(guard({ models: [] })),
-        proc.command('get_commands', {}, { timeoutMs: 30_000 }).catch(guard({ commands: [] })),
-        proc.command('get_state', {}, { timeoutMs: 30_000 }).catch(guard(null)),
+        proc.command('get_available_models', {}, { timeoutMs: 30_000 })
+          .catch(() => { modelsFailed = true; return { models: [] }; }),
+        proc.command('get_commands', {}, { timeoutMs: 15_000 }).catch(() => ({ commands: [] })),
+        proc.command('get_state', {}, { timeoutMs: 15_000 }).catch(() => null),
       ]);
+      if (modelsFailed) {
+        // Falha transitória não vira "nenhum modelo" cacheado: devolve o
+        // cache velho se houver e a próxima chamada tenta de novo.
+        const stale = this.catalogCache.get(cwd);
+        if (stale) return stale;
+        return { at: 0, models: [], commands: [], state: null };
+      }
       const entry = {
         at: nowMs(),
         models: Array.isArray(modelsData?.models) ? modelsData.models : [],
         commands: Array.isArray(commandsData?.commands) ? commandsData.commands : [],
         state,
       };
-      // Falha transitória não é cacheada: próxima chamada tenta de novo.
-      if (!failed) this.catalogCache.set(cwd, entry);
+      // Refresh iniciado antes de uma invalidação (connect/remove de
+      // provedor ou package) leu o mundo velho: devolve aos seus
+      // aguardantes, mas NÃO grava como cache fresco.
+      if (epoch === this._catalogEpoch) {
+        this.catalogCache.set(cwd, entry);
+        while (this.catalogCache.size > 16) {
+          const oldest = [...this.catalogCache.entries()].sort((a, b) => a[1].at - b[1].at)[0][0];
+          this.catalogCache.delete(oldest);
+        }
+      }
       return entry;
     } finally {
-      if (ephemeral) await ephemeral.shutdown().catch(() => {});
+      await proc.shutdown().catch(() => {});
     }
   }
 
   invalidateCatalog() {
+    this._catalogEpoch += 1;
     this.catalogCache.clear();
+    // Dedupe não pode reusar spawn iniciado antes da invalidação.
+    this._catalogInflight.clear();
+  }
+
+  // ---------- provedor personalizado (Connections) ----------
+
+  async integrationsPayload() {
+    return [await this.customProviders.integrationPayload()];
+  }
+
+  async integrationMethods(integrationId) {
+    if (integrationId !== CUSTOM_PROVIDER_INTEGRATION_ID) return null;
+    const payload = await this.customProviders.integrationPayload();
+    return { methods: payload.methods };
+  }
+
+  async connectCustomProvider(integrationId, body) {
+    if (integrationId !== CUSTOM_PROVIDER_INTEGRATION_ID) return null;
+    const result = await this.customProviders.connect(body);
+    this.afterCustomProviderChange();
+    return result;
+  }
+
+  async removeCredential(credentialId) {
+    const result = await this.customProviders.remove(credentialId);
+    this.afterCustomProviderChange();
+    return result;
+  }
+
+  async renameCredential(credentialId, label) {
+    const result = await this.customProviders.rename(credentialId, label);
+    this.afterCustomProviderChange();
+    return result;
+  }
+
+  async activateCredential(credentialId) {
+    // No-op honesto (ver CustomProviderStore.activate): sem mudança de
+    // catálogo, sem evento.
+    return this.customProviders.activate(credentialId);
+  }
+
+  afterCustomProviderChange() {
+    this.invalidateCatalog();
+    // integration.updated = CapabilitiesChanged (relê Connections);
+    // model.updated = ModelsChanged (relê catálogo do seletor).
+    this.emit('integration.updated', {});
+    this.emit('model.updated', {});
+    // Pré-aquece: a releitura do app entra no mesmo spawn em voo (dedupe)
+    // em vez de pagar outro spawn do Pi.
+    this.refreshCatalog(this.config.defaultCwd).catch(() => {});
+  }
+
+  // ---------- packages do Pi (Settings › Packages) ----------
+
+  async listPiPackages() {
+    return this.piPackages.listInstalled();
+  }
+
+  async searchPiPackageCatalog(query) {
+    return this.piPackages.searchCatalog(query);
+  }
+
+  async installPiPackage(source) {
+    const result = await this.piPackages.install(source);
+    await this.afterPiPackageChange();
+    return result;
+  }
+
+  async removePiPackage(source) {
+    const result = await this.piPackages.remove(source);
+    await this.afterPiPackageChange();
+    return result;
+  }
+
+  async afterPiPackageChange() {
+    this.invalidateCatalog();
+    // Package novo pode trazer comandos/skills/agentes/modelos.
+    for (const type of ['command.updated', 'skill.updated', 'agent.updated', 'model.updated']) {
+      this.emit(type, {});
+    }
+    // Processos ociosos reiniciam no próximo prompt já com o package;
+    // sessão em turno não é interrompida (carrega ao reiniciar/na próxima).
+    const idle = [...this.active.entries()].filter(([, a]) => !a.busy);
+    await Promise.all(idle.map(([id, a]) => this.stopProcess(id, { onlyIfIdle: true, expected: a }).catch(() => {})));
+    this.refreshCatalog(this.config.defaultCwd).catch(() => {});
   }
 
   async modelCatalog(cwd) {
@@ -1850,7 +2024,20 @@ export class BridgeRuntime {
           active.lastStopReason = msg.stopReason ?? active.lastStopReason;
           if (msg.errorMessage) active.lastError = msg.errorMessage;
           if (active.current) {
-            this.emit('session.step.ended', { sessionID: S, assistantMessageID: active.current.wireId });
+            // Retém p/ fundir no transcript até o arquivo refletir (ver
+            // liveAssistant na criação do processo).
+            const wireId = active.current.wireId;
+            active.liveAssistant = active.liveAssistant.filter((m) => m.wireId !== wireId);
+            active.liveAssistant.push({ wireId, message: msg });
+            if (active.liveAssistant.length > 50) {
+              active.liveAssistant = active.liveAssistant.slice(-50);
+            }
+            this.emit('session.step.ended', { sessionID: S, assistantMessageID: wireId });
+          }
+        } else if (msg.role === 'toolResult' && typeof msg.toolCallId === 'string') {
+          active.liveToolResults.set(msg.toolCallId, msg);
+          if (active.liveToolResults.size > 100) {
+            active.liveToolResults.delete(active.liveToolResults.keys().next().value);
           }
         }
         break;

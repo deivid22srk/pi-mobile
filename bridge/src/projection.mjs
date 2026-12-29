@@ -30,6 +30,20 @@ function nonEmptyString(v) {
   return typeof v === "string" && v.trim() !== "" ? v : null;
 }
 
+const DNS_FAILURE_RE = /ENOTFOUND|EAI_AGAIN|getaddrinfo|cannot resolve|name or service not known|nodename nor servname|temporary failure in name resolution/i;
+export const DNS_HINT = "Dica: isso é falha de DNS ao resolver o endereço do provedor — VPN/Tailscale (MagicDNS) pode estar interceptando. Teste desligar o MagicDNS ou a VPN, ou trocar o DNS, e tentar de novo.";
+
+/**
+ * Erro do provedor com dica curta quando é falha de resolução DNS
+ * (ex.: "502 ENOTFOUND api.exemplo.com" cru e repetido não diz o que
+ * fazer). O erro original nunca é escondido; dica entra uma vez só.
+ */
+export function withDnsHint(message) {
+  const text = typeof message === "string" ? message : String(message ?? "");
+  if (!DNS_FAILURE_RE.test(text) || text.includes("MagicDNS")) return text;
+  return `${text}\n\n${DNS_HINT}`;
+}
+
 function textOfContent(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -687,7 +701,7 @@ export function projectMessages(entries, ctx = {}) {
         if (msg.stopReason === "error") {
           wire.error = {
             type: "provider.error",
-            message: nonEmptyString(msg.errorMessage) ?? "Provider error",
+            message: withDnsHint(nonEmptyString(msg.errorMessage) ?? "Provider error"),
           };
         } else if (msg.stopReason === "aborted") {
           wire.error = {

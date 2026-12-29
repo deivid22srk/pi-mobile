@@ -165,7 +165,18 @@ if (args.thinking && ALL_THINKING_LEVELS.includes(args.thinking))
 if (args.name) S.sessionName = args.name;
 
 function availableModels() {
-  return NO_MODELS ? [] : [{ ...FAKE_MODEL, cost: { ...FAKE_MODEL.cost } }];
+  if (NO_MODELS) return [];
+  const models = [{ ...FAKE_MODEL, cost: { ...FAKE_MODEL.cost } }];
+  // Como o Pi real: providers do models.json do agent dir entram no catálogo.
+  try {
+    const doc = JSON.parse(fs.readFileSync(path.join(args.agentDir, "models.json"), "utf8"));
+    for (const [provider, def] of Object.entries(doc.providers ?? {})) {
+      for (const m of def.models ?? []) {
+        models.push({ id: m.id, name: m.name ?? m.id, provider, api: def.api, input: ["text"], cost: m.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+      }
+    }
+  } catch { /* sem models.json: só o fake */ }
+  return models;
 }
 function availableThinkingLevels() {
   return S.model?.reasoning
@@ -610,6 +621,93 @@ function subagentDetails(mode, phase, startedAt) {
   };
 }
 
+/**
+ * Texto intermediário + tool call na MESMA mensagem assistant, duas vezes,
+ * depois texto final (o padrão real "falo, trabalho, falo, trabalho").
+ * content = [text, toolCall]; eventos text_* contentIndex 0 e
+ * toolcall_* contentIndex 1, como o Pi real emite.
+ */
+async function runInterleavedFlow() {
+  const generated = [];
+  const steps = [
+    { text: "Primeiro vou verificar o estado.", command: "echo um", output: "um\n" },
+    { text: "Agora vou conferir de novo.", command: "echo dois", output: "dois\n" },
+  ];
+  for (const step of steps) {
+    S.toolCallCounter += 1;
+    const toolCallId = `call_${S.toolCallCounter}`;
+    const toolCall = {
+      type: "toolCall",
+      id: toolCallId,
+      name: "bash",
+      arguments: { command: step.command },
+    };
+    const partial = assistantBase([], "pending", { usage: zeroUsage() });
+    emit({ type: "message_start", message: partial });
+    emit({
+      type: "message_update",
+      usage: zeroUsage(),
+      assistantMessageEvent: { type: "text_start", contentIndex: 0 },
+    });
+    for (const chunk of chunkText(step.text)) {
+      emit({
+        type: "message_update",
+        usage: zeroUsage(),
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: chunk },
+      });
+    }
+    emit({
+      type: "message_update",
+      usage: zeroUsage(),
+      assistantMessageEvent: { type: "text_end", contentIndex: 0, content: step.text },
+    });
+    emit({
+      type: "message_update",
+      usage: zeroUsage(),
+      assistantMessageEvent: { type: "toolcall_start", contentIndex: 1, id: toolCallId, toolName: "bash" },
+    });
+    emit({
+      type: "message_update",
+      usage: fakeUsage(),
+      assistantMessageEvent: { type: "toolcall_end", contentIndex: 1, toolCall },
+    });
+    const turn = assistantBase([{ type: "text", text: step.text }, toolCall], "toolUse");
+    appendMessage(turn);
+    generated.push(turn);
+    emit({ type: "message_end", message: turn });
+
+    emit({ type: "tool_execution_start", toolCallId, toolName: "bash", args: toolCall.arguments });
+    const result = { content: [{ type: "text", text: step.output }], details: {} };
+    emit({
+      type: "tool_execution_end",
+      toolCallId,
+      toolName: "bash",
+      result,
+      isError: false,
+      durationMs: 1,
+    });
+    const toolResult = {
+      role: "toolResult",
+      toolCallId,
+      toolName: "bash",
+      content: result.content,
+      details: {},
+      isError: false,
+      timestamp: Date.now(),
+    };
+    appendMessage(toolResult);
+    generated.push(toolResult);
+    emit({ type: "message_start", message: toolResult });
+    emit({ type: "message_end", message: toolResult });
+    emit({ type: "turn_end", message: turn, toolResults: [toolResult] });
+    emit({ type: "turn_start" });
+  }
+  const final = await streamAssistantText("Pronto, terminei.");
+  emit({ type: "turn_end", message: final, toolResults: [] });
+  generated.push(final);
+  return generated;
+}
+
 /** Um turno com tool call + resultado, depois turno final de texto. */
 async function runToolFlow({ toolName, toolArgs, updates, result, finalText, slow }) {
   S.toolCallCounter += 1;
@@ -850,6 +948,8 @@ async function runOnce(item) {
       finalText: withImages("Editei a.txt."),
       slow,
     });
+  } else if (text.includes("INTERLEAVED")) {
+    assistantMessages = await runInterleavedFlow();
   } else if (text.includes("USE_TOOL")) {
     assistantMessages = await runToolFlow({
       toolName: "bash",
@@ -1101,9 +1201,15 @@ async function handleCommand(cmd) {
     case "get_messages":
       respond(cmd, true, { messages: branchMessages() });
       return;
-    case "get_available_models":
-      respond(cmd, true, { models: availableModels() });
+    case "get_available_models": {
+      // Snapshot na chegada do comando (mundo da subida do processo);
+      // FAKE_PI_CATALOG_DELAY_MS segura a resposta p/ testar race de cache.
+      const models = availableModels();
+      const delay = Number.parseInt(process.env.FAKE_PI_CATALOG_DELAY_MS ?? "", 10);
+      if (delay > 0) setTimeout(() => respond(cmd, true, { models }), delay);
+      else respond(cmd, true, { models });
       return;
+    }
     case "set_model": {
       const found = availableModels().find(
         (m) => m.provider === cmd.provider && m.id === cmd.modelId,

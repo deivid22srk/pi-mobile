@@ -333,4 +333,24 @@
     <string name="settings_pairing_point_camera">Namiřte fotoaparát na QR kód</string>
     <string name="settings_pairing_paste_link">Vložit párovací odkaz</string>
     <string name="settings_pairing_computer_hint">Na počítači otevřete v OpenCode Nastavení → Párování nebo v terminálu spusťte %1$s.</string>
+    <string name="settings_packages_title">Pi Packages</string>
+    <string name="settings_packages_installed_header">Installed</string>
+    <string name="settings_packages_installed_none">No packages installed yet.</string>
+    <string name="settings_packages_load_failed_title">Couldn’t Load Packages</string>
+    <string name="settings_packages_catalog_header">Gallery</string>
+    <string name="settings_packages_search_placeholder">Search packages</string>
+    <string name="settings_packages_catalog_none">No packages found.</string>
+    <string name="settings_packages_catalog_failed_title">Couldn’t Load the Gallery</string>
+    <string name="settings_packages_install">Install</string>
+    <string name="settings_packages_installed_badge">Installed</string>
+    <string name="settings_packages_manual_header">Install by Source</string>
+    <string name="settings_packages_manual_placeholder">npm:pi-subagents</string>
+    <string name="settings_packages_manual_footer">Sources: npm:&lt;name&gt;, git:&lt;host&gt;/&lt;repo&gt;, an https git URL, or a local path on the bridge host.</string>
+    <string name="settings_packages_confirm_install_title">Install %1$s?</string>
+    <string name="settings_packages_confirm_install_message">Source: %1$s\n\nA Pi package runs third-party code on the bridge host with your permissions. Only install packages you trust.</string>
+    <string name="settings_packages_confirm_remove_title">Remove %1$s?</string>
+    <string name="settings_packages_confirm_remove_message">Source: %1$s\n\nThe package stops loading in new sessions. Its files are removed from the bridge host.</string>
+    <string name="settings_packages_busy">Working on %1$s…</string>
+    <string name="settings_packages_footer">Packages load in new sessions. A session already running may need to be restarted to pick up a change.</string>
+    <string name="settings_packages_version">v%1$s</string>
 </resources>
