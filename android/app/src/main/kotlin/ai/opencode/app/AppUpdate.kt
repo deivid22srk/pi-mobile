@@ -99,6 +99,8 @@ private object UpdateCheckOnce {
 @Composable
 fun AppUpdateDialogHost() {
     val context = LocalContext.current
+    val installPermissionText = stringResource(R.string.app_update_install_permission)
+    val failedFormat = stringResource(R.string.app_update_failed)
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<UpdateState>(UpdateState.Hidden) }
 
@@ -141,7 +143,7 @@ fun AppUpdateDialogHost() {
                             if (!context.packageManager.canRequestPackageInstalls()) {
                                 state = UpdateState.Failed(
                                     current.release,
-                                    context.getString(R.string.app_update_install_permission),
+                                    installPermissionText,
                                 )
                                 runCatching {
                                     context.startActivity(
@@ -167,20 +169,14 @@ fun AppUpdateDialogHost() {
                                         } else {
                                             UpdateState.Failed(
                                                 current.release,
-                                                context.getString(
-                                                    R.string.app_update_failed,
-                                                    "instalador não abriu",
-                                                ),
+                                                failedFormat.format("instalador não abriu"),
                                             )
                                         }
                                     },
                                     onFailure = { error ->
                                         state = UpdateState.Failed(
                                             current.release,
-                                            context.getString(
-                                                R.string.app_update_failed,
-                                                error.message ?: error.javaClass.simpleName,
-                                            ),
+                                            failedFormat.format(error.message ?: error.javaClass.simpleName),
                                         )
                                     },
                                 )
