@@ -1559,7 +1559,9 @@ export class BridgeRuntime {
     const proc = new PiProcess({
       bin: this.config.piBin, args,
       cwd: existsSync(cwd) ? cwd : this.config.defaultCwd,
-      env: this.piEnv(),
+      // Catálogo é leitura local: sem check de versão/refresh de rede na
+      // subida (DNS quebrado no host fazia o seletor girar dezenas de s).
+      env: { ...this.piEnv(), PI_OFFLINE: '1' },
     });
     proc.start();
     try {
@@ -1695,7 +1697,27 @@ export class BridgeRuntime {
   }
 
   async modelCatalog(cwd) {
-    const entry = await this.catalog(cwd);
+    // Não segura o seletor refém do spawn do Pi (Termux: segundos): se o
+    // catálogo fresco não vier em 3s, responde com cache/customizados e
+    // avisa via model.updated quando o refresh de background fechar.
+    const catalogPromise = this.catalog(cwd);
+    const entry = await Promise.race([
+      catalogPromise,
+      new Promise((resolve) => setTimeout(() => resolve(null), 3000)),
+    ]);
+    if (entry === null) {
+      catalogPromise
+        .then(() => this.emit('model.updated', {}))
+        .catch(() => {});
+      const custom = await this.customProviders.catalogModels().catch(() => []);
+      if (custom.length > 0) return custom.map((m) => projectModel(m));
+      const waited = await catalogPromise;
+      return this.modelCatalogFromEntry(waited);
+    }
+    return this.modelCatalogFromEntry(entry);
+  }
+
+  async modelCatalogFromEntry(entry) {
     const models = [...entry.models];
     // Provedor adicionado pelo app aparece mesmo se o Pi não listar
     // (ambiente/versão): mescla os modelos do models.json que faltam.
