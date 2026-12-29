@@ -1,0 +1,66 @@
+# Pi Mobile
+
+Use [Pi](https://pi.dev) from your Android phone, with the interface of the
+official OpenCode mobile app: sessions, streaming responses, tool activity,
+permissions, models — and **subagents you can open and read**, in the
+background-work panel.
+
+Pi itself has no server: it runs on your computer or server and speaks RPC
+over stdin/stdout. Pi Mobile is two pieces:
+
+| Piece | What | Stack |
+| --- | --- | --- |
+| [`android/`](android/) | The Android app (Pi Mobile, `dev.deivid.pimobile`) | Kotlin, Jetpack Compose |
+| [`bridge/`](bridge/) | `pi-mobile-bridge`: runs where Pi runs, drives `pi --mode rpc`, serves the app | Node ≥ 22.19, zero dependencies |
+
+```
+phone (Pi Mobile)  ⇄  pi-mobile-bridge (your machine)  ⇄  pi --mode rpc
+```
+
+## Quick start
+
+1. Install Pi on your computer and log in to a provider there:
+   `npm install -g @earendil-works/pi-coding-agent`, then `pi` and `/login`.
+2. Start the bridge on the same machine:
+
+   ```sh
+   cd bridge
+   node bin/pi-mobile-bridge.mjs
+   ```
+
+   It prints pairing URLs and a one-time pairing code. Keep it reachable from
+   your phone over your LAN or Tailscale — do not expose it to the public
+   internet: whoever pairs with the bridge can run code on that machine
+   through Pi's tools.
+3. Install the APK from the latest
+   [GitHub Actions run](../../actions) (artifact `pi-mobile-<sha>`), open
+   Pi Mobile, and pair by pasting the link the bridge printed (or enter the
+   address manually; the username is `pi`).
+
+Need a fresh pairing code later? Run `pi-mobile-bridge --pair`.
+
+## Subagents
+
+The bridge bundles a subagent extension (adapted from Pi's official example)
+with `scout`, `planner`, `worker`, and `reviewer` agents, so delegation works
+out of the box. Every subagent run appears in the app as a child session of
+the session that spawned it: watch it live in the background-work panel, open
+it, and read its full transcript. Your own agents in `~/.pi/agent/agents` and
+project agents in `.pi/agents` take precedence over the bundled ones.
+
+## Development
+
+- Bridge tests (no Android build needed): `cd bridge && npm test`
+- Android check (translations, assemble, lint, unit tests):
+  `cd android && scripts/check.sh` — needs JDK 17 and the Android SDK with
+  platform 37. CI runs both on every push to `main` and uploads a debug APK
+  artifact; see [`.github/workflows/android.yml`](.github/workflows/android.yml).
+
+## Origin and license
+
+The Android app is derived from
+[anomalyco/opencode-mobile](https://github.com/anomalyco/opencode-mobile)
+(MIT), renamed and repointed at the Pi bridge; the interface is kept. The
+bridge is original code. Pi Mobile is unofficial and not affiliated with
+OpenCode, Anomaly Innovations, Pi, or Earendil Works. See
+[NOTICE.md](NOTICE.md) and [LICENSE](LICENSE).

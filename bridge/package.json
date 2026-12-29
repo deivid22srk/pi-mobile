@@ -1,0 +1,24 @@
+{
+  "bin": {
+    "pi-mobile-bridge": "bin/pi-mobile-bridge.mjs"
+  },
+  "description": "Bridge that lets the Pi Mobile Android app drive the Pi coding agent (pi.dev) over LAN/Tailscale",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "files": [
+    "bin",
+    "src",
+    "extensions",
+    "README.md",
+    "NOTICE"
+  ],
+  "license": "MIT",
+  "name": "pi-mobile-bridge",
+  "scripts": {
+    "start": "node bin/pi-mobile-bridge.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

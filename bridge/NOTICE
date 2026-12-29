@@ -1,0 +1,22 @@
+Pi Mobile bridge — notices
+===========================
+
+The bridge itself (src/, bin/, test/) is original code for the Pi Mobile
+project, distributed under the MIT License (see the repository LICENSE).
+
+The bundled subagent extension in extensions/subagent/ is adapted from the
+official Pi example extension (earendil-works/pi,
+packages/coding-agent/examples/extensions/subagent/), also MIT. Full
+attribution, the list of modifications and the MIT text are in
+extensions/subagent/NOTICE.
+
+Pi (pi.dev) is a separate project by Earendil Works / Mario Zechner. The
+bridge drives it as an external process (`pi --mode rpc`) and bundles no Pi
+code beyond the adapted example extension above. Pi Mobile is an
+independent, unofficial project, not affiliated with or endorsed by the Pi
+project.
+
+The Android app this bridge serves is adapted from the OpenCode mobile app
+(anomalyco/opencode-mobile, MIT); see the repository README and LICENSE for
+that attribution. The bridge implements the wire contract that app speaks;
+it contains no OpenCode server code.
