@@ -1563,19 +1563,24 @@ export class BridgeRuntime {
     });
     proc.start();
     try {
-      let modelsFailed = false;
+      let modelsError = null;
       const [modelsData, commandsData, state] = await Promise.all([
         proc.command('get_available_models', {}, { timeoutMs: 30_000 })
-          .catch(() => { modelsFailed = true; return { models: [] }; }),
+          .catch((err) => { modelsError = err; return { models: [] }; }),
         proc.command('get_commands', {}, { timeoutMs: 15_000 }).catch(() => ({ commands: [] })),
         proc.command('get_state', {}, { timeoutMs: 15_000 }).catch(() => null),
       ]);
-      if (modelsFailed) {
+      if (modelsError) {
         // Falha transitória não vira "nenhum modelo" cacheado: devolve o
-        // cache velho se houver e a próxima chamada tenta de novo.
+        // cache velho se houver e a próxima chamada tenta de novo. Sem
+        // cache, o erro viaja junto p/ o seletor mostrar a causa real.
+        this.log('catalog-models-failed', { error: String(modelsError?.message ?? modelsError).slice(0, 200) });
         const stale = this.catalogCache.get(cwd);
         if (stale) return stale;
-        return { at: 0, models: [], commands: [], state: null };
+        return {
+          at: 0, models: [], commands: [], state: null,
+          error: `O Pi não respondeu a lista de modelos: ${String(modelsError?.message ?? modelsError).slice(0, 300)}`,
+        };
       }
       const entry = {
         at: nowMs(),
@@ -1690,7 +1695,17 @@ export class BridgeRuntime {
   }
 
   async modelCatalog(cwd) {
-    const { models } = await this.catalog(cwd);
+    const entry = await this.catalog(cwd);
+    const models = [...entry.models];
+    // Provedor adicionado pelo app aparece mesmo se o Pi não listar
+    // (ambiente/versão): mescla os modelos do models.json que faltam.
+    const seen = new Set(models.map((m) => `${m.provider}/${m.id}`));
+    for (const model of await this.customProviders.catalogModels().catch(() => [])) {
+      if (!seen.has(`${model.provider}/${model.id}`)) models.push(model);
+    }
+    if (models.length === 0 && entry.error) {
+      throw new HttpError(502, 'CommandExecutionError', entry.error);
+    }
     return models.map((m) => projectModel(m));
   }
 
@@ -1708,6 +1723,9 @@ export class BridgeRuntime {
     const { models } = await this.catalog(cwd);
     const seen = new Map();
     for (const m of models) if (m.provider && !seen.has(m.provider)) seen.set(m.provider, { id: m.provider, name: m.provider });
+    for (const m of await this.customProviders.catalogModels().catch(() => [])) {
+      if (!seen.has(m.provider)) seen.set(m.provider, { id: m.provider, name: m.providerName ?? m.provider });
+    }
     return [...seen.values()];
   }
 

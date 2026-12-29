@@ -1426,3 +1426,25 @@ test('Pi real + package local: instala pelo endpoint, aparece nos instalados, re
   const after = await ctx.req('GET', '/api/pi/packages');
   assert.deepEqual(after.json.data.packages, []);
 });
+
+test('catálogo: Pi que não lista não esconde provedor personalizado; sem provedor, erro visível', async (t) => {
+  const ctx = await startBridge(t, { piBin: '/bin/false' });
+  const loc = `location%5Bdirectory%5D=${ctx.cwd}`;
+  const failed = await ctx.req('GET', `/api/model?${loc}`);
+  assert.equal(failed.status, 502, failed.text);
+  assert.match(failed.json.message, /não respondeu a lista de modelos/);
+
+  const connect = await ctx.req('POST', '/api/integration/pi-custom-provider/connect/key', {
+    body: {
+      key: 'sk-teste',
+      answer: { name: 'Token Harbor2', baseUrl: 'https://tokenharbor.ai/v1', models: 'deepseek-v4.1-flash:free', api: 'openai-completions' },
+    },
+  });
+  assert.equal(connect.status, 204, connect.text);
+  const models = await ctx.req('GET', `/api/model?${loc}`);
+  assert.equal(models.status, 200, models.text);
+  assert.deepEqual(models.json.data.map((m) => `${m.providerID}/${m.modelID}`),
+    ['token-harbor2/deepseek-v4.1-flash:free']);
+  const providers = await ctx.req('GET', `/api/provider?${loc}`);
+  assert.deepEqual(providers.json.data, [{ id: 'token-harbor2', name: 'Token Harbor2' }]);
+});

@@ -332,6 +332,42 @@ export class CustomProviderStore {
     return candidate;
   }
 
+  /**
+   * Modelos dos provedores personalizados direto do models.json. O catálogo
+   * da ponte mescla isto com o get_available_models do Pi: se o Pi não
+   * listar (versão/ambiente), o modelo que o usuário acabou de adicionar
+   * pelo app aparece no seletor mesmo assim.
+   */
+  async catalogModels() {
+    let doc;
+    try {
+      doc = await this._readModelsDoc();
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const [providerId, provider] of Object.entries(doc.providers)) {
+      if (BUILTIN_PROVIDER_IDS.has(providerId) || !isPlainObject(provider)) continue;
+      const models = Array.isArray(provider.models) ? provider.models : [];
+      for (const model of models) {
+        if (!isPlainObject(model) || typeof model.id !== "string" || model.id === "") continue;
+        if (model.type !== undefined && model.type !== "chat") continue;
+        out.push({
+          id: model.id,
+          name: typeof model.name === "string" && model.name !== "" ? model.name : model.id,
+          provider: providerId,
+          providerName: typeof provider.name === "string" && provider.name.trim() !== ""
+            ? provider.name.trim()
+            : providerId,
+          contextWindow: typeof model.contextWindow === "number" ? model.contextWindow : undefined,
+          reasoning: model.reasoning === true,
+          input: Array.isArray(model.input) ? model.input : undefined,
+        });
+      }
+    }
+    return out;
+  }
+
   async _listCustomProviders() {
     let doc;
     try {
