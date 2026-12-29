@@ -21,8 +21,10 @@ import {
   projectMessages,
   projectModel,
   projectSession,
+  normalizeSubagentResult,
   projectSubagentMessages,
   promptFileNotes,
+  subagentTitle,
   withDnsHint,
 } from "../src/projection.mjs";
 
@@ -569,4 +571,52 @@ test("projectMessages: texto intermediário + toolCall na mesma mensagem, ordem 
   assert.deepEqual(out.map((m) => (m.content ?? []).map((p) => p.type)), [["text", "tool"], ["text"]]);
   assert.equal(out[0].content[0].text, "Vou verificar.");
   assert.equal(out[0].content[1].state.status, "completed");
+});
+
+// Formato real pi-subagents 0.91.0: resultado final compactado
+// (compactForegroundResult: task redigida, messages removido).
+const PI_SUBAGENTS_FINAL = {
+  index: 0, agent: "worker", task: "[prompt redacted]",
+  sessionName: "worker: corrigir o seletor de modelos",
+  exitCode: 0, finalOutput: "Seletor corrigido e testado.",
+  toolCalls: [{ text: "bash npm test", expandedText: "bash npm test" }, { text: "edit runtime.mjs", expandedText: "edit runtime.mjs" }],
+  sessionFile: "/tmp/filho.jsonl",
+  usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 2 },
+  progress: { index: 0, agent: "worker", status: "completed", task: "[prompt redacted]", recentTools: [], recentOutput: [], toolCount: 2, tokens: 15, durationMs: 1000 },
+};
+
+test("pi-subagents: normalize + título sem [prompt redacted]", () => {
+  const norm = normalizeSubagentResult(PI_SUBAGENTS_FINAL, "corrigir o seletor de modelos");
+  assert.equal(norm.status, "completed");
+  assert.equal(norm.task, "corrigir o seletor de modelos");
+  assert.equal(norm.finalOutput, "Seletor corrigido e testado.");
+  assert.equal(subagentTitle(norm), "worker: corrigir o seletor de modelos");
+  const semNome = normalizeSubagentResult({ ...PI_SUBAGENTS_FINAL, sessionName: undefined }, "tarefa real aqui");
+  assert.equal(subagentTitle(semNome), "worker: tarefa real aqui");
+});
+
+test("pi-subagents: transcript final = tarefa + ferramentas + resultado", () => {
+  const msgs = projectSubagentMessages(PI_SUBAGENTS_FINAL, { fallbackTask: "corrigir o seletor" });
+  const texts = msgs.map((m) => m.text ?? m.content?.map((p) => p.text ?? "").join("") ?? "");
+  assert.ok(texts.some((t) => t.includes("corrigir o seletor")), JSON.stringify(msgs));
+  assert.ok(texts.some((t) => t.includes("bash npm test")));
+  assert.ok(texts.some((t) => t.includes("Seletor corrigido e testado.")));
+  assert.ok(!JSON.stringify(msgs).includes("[prompt redacted]"));
+});
+
+test("pi-subagents: running via progress e erro via exitCode", () => {
+  const running = normalizeSubagentResult({
+    agent: "scout", task: "mapear", progress: {
+      index: 0, agent: "scout", status: "running", task: "mapear",
+      recentTools: [{ tool: "bash", args: "ls", endMs: 1 }], recentOutput: ["achou 3 arquivos"],
+      toolCount: 1, tokens: 5, durationMs: 10, sessionFile: "/tmp/f.jsonl",
+    },
+  });
+  assert.equal(running.status, "running");
+  assert.equal(running.sessionFile, "/tmp/f.jsonl");
+  const msgs = projectSubagentMessages({ agent: "scout", task: "mapear", progress: { status: "running", recentTools: [{ tool: "bash", args: "ls" }], recentOutput: ["achou 3 arquivos"] } });
+  assert.ok(JSON.stringify(msgs).includes("achou 3 arquivos"));
+  const failed = normalizeSubagentResult({ agent: "worker", task: "[prompt redacted]", exitCode: 1, error: "boom" }, "tarefa");
+  assert.equal(failed.status, "failed");
+  assert.ok(JSON.stringify(projectSubagentMessages(failed)).includes("boom"));
 });

@@ -846,7 +846,8 @@ test('CLI subprocesso: sobe imprimindo pareamento, --pair gera código novo, SIG
   while (!out.includes('Pareamento') && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 50));
   }
-  assert.match(out, /Pi Mobile bridge no ar/);
+  assert.match(out, /Pi Mobile/);
+  assert.match(out, /Ponte no ar/);
   assert.match(out, /Código: \S+/);
   assert.match(out, /username "pi"/);
   const link = /Link:\s+(http:\/\/127\.0\.0\.1:\d+\/auth\/connect\/\S+)/.exec(out)?.[1];

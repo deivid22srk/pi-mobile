@@ -1,5 +1,5 @@
 // util.mjs — helpers puros da ponte Pi Mobile. Zero dependências (só node:*).
-import { createHash, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 /** Erro HTTP com tag estável para o corpo de erro wire ({_tag: tag, ...}). */
 export class HttpError extends Error {
@@ -25,12 +25,20 @@ export function isoToMs(iso) {
 
 const ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
-/** `${prefix}_` + 20 chars [A-Za-z0-9] sorteados com crypto (sem viés de módulo). */
+let _idPool = null;
+let _idPoolAt = 0;
+
+/** `${prefix}_` + 20 chars [A-Za-z0-9]; pool de randomBytes (caminho quente do SSE). */
 export function randomId(prefix) {
+  if (!_idPool || _idPoolAt + 20 > _idPool.length) {
+    _idPool = randomBytes(1024);
+    _idPoolAt = 0;
+  }
   let suffix = "";
   for (let i = 0; i < 20; i += 1) {
-    suffix += ID_ALPHABET[randomInt(ID_ALPHABET.length)];
+    suffix += ID_ALPHABET[_idPool[_idPoolAt + i] % ID_ALPHABET.length];
   }
+  _idPoolAt += 20;
   return `${prefix}_${suffix}`;
 }
 

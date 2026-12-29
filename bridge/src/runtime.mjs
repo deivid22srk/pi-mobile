@@ -16,14 +16,16 @@ import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { PiProcess } from './pi-process.mjs';
-import { activeEntries, encodeSessionDirName, parseSessionText, scanSessions } from './session-files.mjs';
+import { MAX_SESSION_FILE_BYTES, activeEntries, encodeSessionDirName, parseSessionText, scanSessions } from './session-files.mjs';
 import {
   extractPromptImages,
   filePayloadFromPromptFile,
   projectMessages,
   projectModel,
   projectSession,
+  normalizeSubagentResult,
   projectSubagentMessages,
+  subagentTitle,
   withDnsHint,
 } from './projection.mjs';
 import { CUSTOM_PROVIDER_INTEGRATION_ID, CustomProviderStore } from './custom-providers.mjs';
@@ -36,6 +38,16 @@ const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ma
 // provedor) força a próxima leitura a esperar o catálogo fresco.
 const CATALOG_TTL_MS = 5 * 60_000;
 const MAX_ADMITTED_PER_SESSION = 200;
+
+function validChildIndex(result, arrayIndex) {
+  const declared = Number.isInteger(result?.index) ? result.index
+    : Number.isInteger(result?.progress?.index) ? result.progress.index : null;
+  const raw = declared ?? arrayIndex;
+  // Inválido declarado: sentinela única por posição, nunca colide com
+  // filho legítimo nem estoura o teto.
+  if (raw < 0 || raw >= 1000) return 1000 + arrayIndex;
+  return raw;
+}
 
 function shortHash(s) {
   return createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
@@ -86,6 +98,8 @@ export class BridgeRuntime {
     this._saveTimer = null;
     this._scanPromise = null;
     this.lastScanAt = 0;
+    this._childFileCache = new Map(); // sessionFile -> {mtimeMs,size,record}
+    this._subagentEmitAt = new Map(); // childId -> {at,status,timer}
   }
 
   // ---------- ciclo de vida ----------
@@ -310,45 +324,70 @@ export class BridgeRuntime {
   virtualChildrenFromRecord(parent) {
     const children = [];
     const entries = activeEntries(parent.record);
+    // Argumentos das tool calls do pai: o pi-subagents redige a task no
+    // resultado final ("[prompt redacted]"), mas a task real está aqui.
+    const callArgs = new Map();
+    for (const entry of entries) {
+      const msg = entry.message;
+      if (!msg || msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
+      for (const block of msg.content) {
+        if (block?.type === 'toolCall' && block.name === 'subagent' && block.id) {
+          callArgs.set(block.id, isPlainObject(block.arguments) ? block.arguments : {});
+        }
+      }
+    }
     for (const entry of entries) {
       const msg = entry.message;
       if (!msg || msg.role !== 'toolResult' || msg.toolName !== 'subagent') continue;
       const results = msg.details?.results;
       if (!Array.isArray(results)) continue;
-      results.forEach((result, index) => {
-        children.push(this.virtualChildFromResult(parent, msg.toolCallId, index, result, msg.timestamp));
+      const args = callArgs.get(msg.toolCallId) ?? {};
+      const tasks = Array.isArray(args.tasks) ? args.tasks
+        : Array.isArray(args.chain) ? args.chain : [args];
+      results.forEach((result, arrayIndex) => {
+        const index = validChildIndex(result, arrayIndex);
+        const child = this.virtualChildFromResult(parent, msg.toolCallId, index, result, msg.timestamp, tasks[index]?.task ?? args.task ?? '');
+        children.push(child);
       });
     }
     return children;
   }
 
-  virtualChildFromResult(parent, toolCallId, index, result, fallbackTs) {
-    const startedAt = result.startedAt ?? fallbackTs ?? parent.updatedMs;
-    const endedAt = result.endedAt ?? (result.status === 'running' || result.status === 'pending' ? null : (fallbackTs ?? startedAt));
-    const model = typeof result.model === 'string' && result.model.includes('/')
-      ? { providerID: result.model.split('/')[0], id: result.model.split('/').slice(1).join('/') }
-      : null;
+  virtualChildFromResult(parent, toolCallId, index, result, fallbackTs, fallbackTask = '', { partial = false } = {}) {
+    const id = this.virtualChildId(parent.id, toolCallId, index);
+    const prev = this.sessions.get(id);
+    const norm = normalizeSubagentResult(result, fallbackTask || prev?.task || '', { partial });
+    const startedAt = norm.startedAt ?? prev?.startedAt ?? fallbackTs ?? parent.updatedMs;
+    const running = norm.status === 'running' || norm.status === 'pending';
+    const endedAt = norm.endedAt ?? (running ? null : (fallbackTs ?? startedAt));
+    const model = norm.model && norm.model.includes('/')
+      ? { providerID: norm.model.split('/')[0], id: norm.model.split('/').slice(1).join('/') }
+      : (prev?.model ?? null);
     return {
       kind: 'virtual',
-      id: this.virtualChildId(parent.id, toolCallId, index),
+      id,
       parentID: parent.id,
-      cwd: result.cwd || parent.cwd,
-      agent: result.agent ?? 'subagent',
-      task: result.task ?? '',
-      title: this.state.titles[this.virtualChildId(parent.id, toolCallId, index)]
-        ?? `${result.agent ?? 'subagent'}: ${truncate(String(result.task ?? '').replace(/\s+/g, ' '), 80)}`,
-      status: result.status ?? 'completed',
-      messages: Array.isArray(result.messages) ? result.messages : [],
-      usage: result.usage ?? null,
-      cost: result.usage?.cost ?? null,
+      cwd: norm.cwd || prev?.cwd || parent.cwd,
+      agent: norm.agent,
+      task: norm.task,
+      title: this.state.titles[id] ?? subagentTitle(norm),
+      status: norm.status,
+      messages: norm.messages.length ? norm.messages : (prev?.messages ?? []),
+      finalOutput: norm.finalOutput ?? prev?.finalOutput ?? null,
+      toolCalls: norm.toolCalls.length ? norm.toolCalls : (prev?.toolCalls ?? []),
+      recentTools: norm.recentTools,
+      recentOutput: norm.recentOutput,
+      sessionFile: norm.sessionFile ?? prev?.sessionFile ?? null,
+      usage: norm.usage ?? prev?.usage ?? null,
+      cost: norm.usage?.cost ?? prev?.cost ?? null,
       model,
       toolCallId, index,
       createdMs: startedAt,
       updatedMs: endedAt ?? nowMs(),
       startedAt, endedAt,
-      errorMessage: result.errorMessage ?? null,
-      firstUserText: result.task ?? '',
-      searchText: `${result.agent ?? ''} ${result.task ?? ''}`,
+      errorMessage: norm.error ?? null,
+      firstUserText: norm.task,
+      searchText: `${norm.agent} ${norm.task}`,
     };
   }
 
@@ -745,9 +784,18 @@ export class BridgeRuntime {
 
   async transcript(session) {
     // Com processo vivo, o arquivo pode ter acabado de ganhar entries:
-    // scan forçado (cache de parse torna o custo só stat) p/ o REST não
-    // ficar atrás dos eventos SSE já emitidos.
-    await this.refreshSessions({ force: this.active.has(session.id) });
+    // scan forçado p/ o REST não ficar atrás do SSE — mas só se o arquivo
+    // DESTA sessão mudou (mtime+tamanho); scan completo é readdir+stat de
+    // todas as sessões e o app relê o transcript a cada step encerrado.
+    let force = this.active.has(session.id);
+    const known = this.sessions.get(session.id);
+    if (force && known?.record?.file) {
+      try {
+        const st = await stat(known.record.file);
+        if (st.mtimeMs === known.record.mtimeMs && st.size === known.record.fileSize) force = false;
+      } catch { /* arquivo sumiu: scan completo decide */ }
+    }
+    await this.refreshSessions({ force });
     const fresh = this.sessions.get(session.id) ?? session;
     const meta = this.transcriptMeta(fresh);
     const { byMetaIndex, unmatched } = this.matchAdmitted(fresh, meta);
@@ -761,8 +809,41 @@ export class BridgeRuntime {
 
     let messages;
     if (fresh.kind === 'virtual') {
-      messages = projectSubagentMessages(
-        { agent: fresh.agent, task: fresh.task, messages: fresh.messages, status: fresh.status },
+      messages = null;
+      // Filho com arquivo de sessão próprio (pi-subagents): transcript
+      // real do disco, ao vivo e após restart.
+      if (fresh.sessionFile && existsSync(fresh.sessionFile)) {
+        try {
+          // Parse cacheado por mtime+tamanho: o app relê o transcript do
+          // filho a cada content.updated durante o run do subagente.
+          const st = await stat(fresh.sessionFile);
+          if (!st.isFile() || st.size > MAX_SESSION_FILE_BYTES) throw new Error('sessionFile inválido');
+          const hit = this._childFileCache.get(fresh.sessionFile);
+          let record;
+          if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+            record = hit.record;
+          } else {
+            const text = await readFile(fresh.sessionFile, 'utf8');
+            record = parseSessionText(text, fresh.sessionFile);
+            if (this._childFileCache.size > 64) this._childFileCache.clear();
+            this._childFileCache.set(fresh.sessionFile, { mtimeMs: st.mtimeMs, size: st.size, record });
+          }
+          if (record) {
+            const projected = projectMessages(activeEntries(record), {
+              sessionID: fresh.id,
+              busy: fresh.status === 'running' || fresh.status === 'pending',
+            });
+            if (projected.length) messages = projected;
+          }
+        } catch { /* cai p/ projeção dos details */ }
+      }
+      messages ??= projectSubagentMessages(
+        {
+          agent: fresh.agent, task: fresh.task, messages: fresh.messages, status: fresh.status,
+          finalOutput: fresh.finalOutput, toolCalls: fresh.toolCalls,
+          progress: { recentTools: (fresh.recentTools ?? []).map((t) => ({ tool: t, args: '' })), recentOutput: fresh.recentOutput ?? [] },
+          error: fresh.errorMessage,
+        },
         { sessionID: fresh.id },
       );
     } else if (fresh.record) {
@@ -2262,28 +2343,59 @@ export class BridgeRuntime {
     });
   }
 
-  applySubagentDetails(session, toolCallId, details, { final = false } = {}) {
-    const results = details?.results;
+  applySubagentDetails(session, toolCallId, details, { final = false, input = null } = {}) {
+    // pi-subagents durante o run: updates trazem details.progress[]
+    // (AgentProgress com sessionFile/recentTools/recentOutput) e results
+    // pode vir vazio; no final, results[] compactado.
+    let results = details?.results;
+    if ((!Array.isArray(results) || results.length === 0) && Array.isArray(details?.progress)) {
+      results = details.progress.map((progress) => ({ agent: progress.agent, task: progress.task, progress }));
+    }
     if (!Array.isArray(results)) return null;
+    const inputTasks = Array.isArray(input?.tasks) ? input.tasks
+      : Array.isArray(input?.chain) ? input.chain : [input ?? {}];
     let firstChildId = null;
-    results.forEach((result, index) => {
-      const child = this.virtualChildFromResult(session, toolCallId, index, result);
-      firstChildId ??= child.id;
+    results.forEach((result, arrayIndex) => {
+      const index = validChildIndex(result, arrayIndex);
+      const child = this.virtualChildFromResult(
+        session, toolCallId, index, result, undefined,
+        inputTasks[index]?.task ?? input?.task ?? '', { partial: !final },
+      );
       if (this.state.deletedVirtual[child.id]) return; // deletada pelo usuário: não ressuscita
+      firstChildId ??= child.id;
       const existed = this.sessions.has(child.id);
       this.sessions.set(child.id, child);
       if (!existed) {
         this.emit('session.created', { sessionID: child.id, parentID: session.id, location: { directory: child.cwd } });
       }
-      this.emit('session.message.content.updated', { sessionID: child.id });
+      // Updates do pi-subagents chegam em rajada; cada content.updated faz
+      // o app reler o transcript do filho. Coalesce p/ no máx. 10/s por
+      // filho (trailing); criação, mudança de status e final são imediatos.
       const running = child.status === 'running' || child.status === 'pending';
-      this.emit('experimental.job.updated', {
-        info: {
-          id: `job_${shortHash(child.id)}`, kind: 'subagent', sessionID: session.id,
-          status: running ? 'running' : (child.status === 'completed' ? 'completed' : 'error'),
-          childSessionID: child.id, time: { started: child.startedAt },
-        },
-      });
+      const emitNow = () => {
+        this.emit('session.message.content.updated', { sessionID: child.id });
+        this.emit('experimental.job.updated', {
+          info: {
+            id: `job_${shortHash(child.id)}`, kind: 'subagent', sessionID: session.id,
+            status: running ? 'running' : (child.status === 'completed' ? 'completed' : 'error'),
+            childSessionID: child.id, time: { started: child.startedAt },
+          },
+        });
+      };
+      const prevEmit = this._subagentEmitAt.get(child.id);
+      const now = nowMs();
+      if (!existed || final || !running || !prevEmit || prevEmit.status !== child.status || now - prevEmit.at >= 100) {
+        if (prevEmit?.timer) clearTimeout(prevEmit.timer);
+        this._subagentEmitAt.set(child.id, { at: now, status: child.status, timer: null });
+        emitNow();
+      } else if (!prevEmit.timer) {
+        prevEmit.timer = setTimeout(() => {
+          const entry = this._subagentEmitAt.get(child.id);
+          if (entry) { entry.at = nowMs(); entry.timer = null; }
+          emitNow();
+        }, 100 - (now - prevEmit.at));
+        prevEmit.timer.unref?.();
+      }
     });
     return firstChildId;
   }
@@ -2303,7 +2415,7 @@ export class BridgeRuntime {
     const S = session.id;
     const cur = active.current;
     if (record.toolName === 'subagent') {
-      const childId = this.applySubagentDetails(session, record.toolCallId, record.partialResult?.details);
+      const childId = this.applySubagentDetails(session, record.toolCallId, record.partialResult?.details, { input: active.toolCalls.get(record.toolCallId)?.input ?? record.args ?? null });
       if (cur) {
         this.emit('session.tool.progress', {
           sessionID: S, assistantMessageID: cur.wireId, id: record.toolCallId,
@@ -2315,7 +2427,7 @@ export class BridgeRuntime {
     if (record.toolName === 'bash') {
       const shell = this.startShell(session, record.toolCallId, record.args ?? {});
       const text = textOfContent(record.partialResult?.content);
-      if (text) shell.output = text.slice(-1_000_000); // retenção limitada
+      if (text) shell.output = text.length > 1_000_000 ? text.slice(-1_000_000) : text;
       if (cur) {
         this.emit('session.tool.progress', {
           sessionID: S, assistantMessageID: cur.wireId, id: record.toolCallId,
@@ -2331,7 +2443,7 @@ export class BridgeRuntime {
     const result = record.result ?? {};
     const metadata = {};
     if (record.toolName === 'subagent') {
-      const childId = this.applySubagentDetails(session, record.toolCallId, result.details, { final: true });
+      const childId = this.applySubagentDetails(session, record.toolCallId, result.details, { final: true, input: active.toolCalls.get(record.toolCallId)?.input ?? null });
       metadata.status = record.isError ? 'error' : 'completed';
       if (childId) metadata.sessionID = childId;
     }

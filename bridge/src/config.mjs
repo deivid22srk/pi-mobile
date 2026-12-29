@@ -35,6 +35,7 @@ const VALUE_FLAGS = new Map([
 
 const BOOLEAN_FLAGS = new Map([
   ["--pair", "pair"],
+  ["--install", "install"],
   ["--no-pair", "noPair"],
   ["--help", "help"],
   ["-h", "help"],
@@ -168,6 +169,7 @@ export function resolveConfig(argv = [], env = process.env) {
         ? parsePositiveInt(flags.heartbeatMs, "--heartbeat-ms")
         : 15000,
     pair: flags.pair === true,
+    install: flags.install === true,
     noPair: flags.noPair === true,
     help: flags.help === true,
     version: flags.version === true,

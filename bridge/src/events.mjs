@@ -41,6 +41,8 @@ export class EventHub {
       }
       return res;
     }
+    // Frames SSE são pequenos e urgentes: sem Nagle segurando delta.
+    res.socket?.setNoDelay?.(true);
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
@@ -108,7 +110,8 @@ export class EventHub {
       created: nowMs(),
       data: payload,
     });
-    if (Buffer.byteLength(json, "utf8") > MAX_FRAME_BYTES) return null;
+    // Atalho: utf8 usa no máximo 4 bytes/char; frame pequeno dispensa a varredura.
+    if (json.length * 4 > MAX_FRAME_BYTES && Buffer.byteLength(json, "utf8") > MAX_FRAME_BYTES) return null;
     return `data: ${json}\n\n`;
   }
 

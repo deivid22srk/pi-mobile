@@ -315,6 +315,7 @@ export async function scanSessions(sessionDir) {
           }
           const text = await readFile(file, "utf8");
           const record = parseSessionText(text, file, st.mtimeMs);
+          if (record) record.fileSize = st.size;
           if (_scanCache.size > 1000) _scanCache.clear();
           _scanCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, record });
           return { file, record };

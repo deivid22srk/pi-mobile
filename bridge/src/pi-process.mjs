@@ -44,8 +44,10 @@ export class PiProcess extends EventEmitter {
     this.exitInfo = null;
     this._pending = new Map(); // id -> {resolve, reject, timer, command}
     this._counter = 0;
-    this._stdoutBuf = Buffer.alloc(0);
-    this._stderrBuf = Buffer.alloc(0);
+    this._stdoutChunks = [];
+    this._stdoutBytes = 0;
+    this._stderrChunks = [];
+    this._stderrBytes = 0;
     this._stderrRing = [];
     this._writeQueue = [];
     this._writeBlocked = false;
@@ -233,27 +235,49 @@ export class PiProcess extends EventEmitter {
     }
   }
 
-  _onStdout(chunk) {
-    this._stdoutBuf = this._stdoutBuf.length
-      ? Buffer.concat([this._stdoutBuf, chunk])
-      : chunk;
-    // Linha sem LF acima do teto: descarta o buffer em vez de crescer sem fim.
-    if (this._stdoutBuf.length > 32 * 1024 * 1024 && this._stdoutBuf.indexOf(LF) === -1) {
-      this._stdoutBuf = Buffer.alloc(0);
-      return;
+  // Acumula chunks sem Buffer.concat por chunk (linha grande em vários
+  // chunks viraria cópia quadrática); concat só quando um LF aparece.
+  _pushChunk(kind, chunk, maxBytes) {
+    const chunks = this[`_${kind}Chunks`];
+    chunks.push(chunk);
+    this[`_${kind}Bytes`] += chunk.length;
+    if (!chunk.includes(LF)) {
+      // Linha sem LF acima do teto: descarta em vez de crescer sem fim.
+      if (this[`_${kind}Bytes`] > maxBytes) {
+        chunks.length = 0;
+        this[`_${kind}Bytes`] = 0;
+      }
+      return null;
     }
+    const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, this[`_${kind}Bytes`]);
+    chunks.length = 0;
+    this[`_${kind}Bytes`] = 0;
+    return buf;
+  }
+
+  _onStdout(chunk) {
+    const buf = this._pushChunk("stdout", chunk, 32 * 1024 * 1024);
+    if (!buf) return;
+    let start = 0;
     let idx;
-    while ((idx = this._stdoutBuf.indexOf(LF)) !== -1) {
-      const lineBytes = this._stdoutBuf.subarray(0, idx);
-      this._stdoutBuf = this._stdoutBuf.subarray(idx + 1);
-      this._handleStdoutLine(lineBytes);
+    while ((idx = buf.indexOf(LF, start)) !== -1) {
+      this._handleStdoutLine(buf.subarray(start, idx));
+      start = idx + 1;
+    }
+    if (start < buf.length) {
+      const rest = buf.subarray(start);
+      this._stdoutChunks.push(rest);
+      this._stdoutBytes = rest.length;
     }
   }
 
   _flushStdoutTail() {
-    if (this._stdoutBuf.length === 0) return;
-    const tail = this._stdoutBuf;
-    this._stdoutBuf = Buffer.alloc(0);
+    if (this._stdoutBytes === 0) return;
+    const tail = this._stdoutChunks.length === 1
+      ? this._stdoutChunks[0]
+      : Buffer.concat(this._stdoutChunks, this._stdoutBytes);
+    this._stdoutChunks = [];
+    this._stdoutBytes = 0;
     this._handleStdoutLine(tail);
   }
 
@@ -317,25 +341,28 @@ export class PiProcess extends EventEmitter {
   }
 
   _onStderr(chunk) {
-    this._stderrBuf = this._stderrBuf.length
-      ? Buffer.concat([this._stderrBuf, chunk])
-      : chunk;
-    if (this._stderrBuf.length > 1024 * 1024 && this._stderrBuf.indexOf(LF) === -1) {
-      this._stderrBuf = Buffer.alloc(0);
-      return;
-    }
+    const buf = this._pushChunk("stderr", chunk, 1024 * 1024);
+    if (!buf) return;
+    let start = 0;
     let idx;
-    while ((idx = this._stderrBuf.indexOf(LF)) !== -1) {
-      const lineBytes = this._stderrBuf.subarray(0, idx);
-      this._stderrBuf = this._stderrBuf.subarray(idx + 1);
-      this._handleStderrLine(lineBytes);
+    while ((idx = buf.indexOf(LF, start)) !== -1) {
+      this._handleStderrLine(buf.subarray(start, idx));
+      start = idx + 1;
+    }
+    if (start < buf.length) {
+      const rest = buf.subarray(start);
+      this._stderrChunks.push(rest);
+      this._stderrBytes = rest.length;
     }
   }
 
   _flushStderrTail() {
-    if (this._stderrBuf.length === 0) return;
-    const tail = this._stderrBuf;
-    this._stderrBuf = Buffer.alloc(0);
+    if (this._stderrBytes === 0) return;
+    const tail = this._stderrChunks.length === 1
+      ? this._stderrChunks[0]
+      : Buffer.concat(this._stderrChunks, this._stderrBytes);
+    this._stderrChunks = [];
+    this._stderrBytes = 0;
     this._handleStderrLine(tail);
   }
 

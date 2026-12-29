@@ -442,12 +442,14 @@ function toolMetadata(block, result, ctx) {
       // Extensão subagent do Pi: details.results[] = SingleResult[].
       const first = details.results[0];
       if (isPlainObject(first)) {
-        const status = mapSubagentStatus(first.status);
+        const status = mapSubagentStatus(first.status ?? first.progress?.status)
+          ?? (typeof first.exitCode === "number" ? (first.exitCode === 0 && !first.error ? "completed" : "error") : null);
         if (status) metadata.status = status;
         if (nonEmptyString(first.agent)) metadata.agent = first.agent;
         const title =
-          nonEmptyString(first.task) ??
-          (typeof args.task === "string" ? args.task : null) ??
+          nonEmptyString(first.sessionName) ??
+          (nonEmptyString(first.task) !== "[prompt redacted]" ? nonEmptyString(first.task) : null) ??
+          (typeof args.task === "string" && args.task !== "" ? args.task : null) ??
           nonEmptyString(first.agent);
         if (title) metadata.title = truncate(title, 200);
       }
@@ -787,27 +789,106 @@ export function projectMessages(entries, ctx = {}) {
  * transcript não trouxer user nenhuma, uma é sintetizada com result.task.
  * status "running"/"pending" => tools sem resultado ficam "running".
  */
-export function projectSubagentMessages(result, ctx = {}) {
+export const PROMPT_REDACTED = "[prompt redacted]";
+
+/**
+ * Normaliza um resultado de subagente dos dois formatos reais:
+ *  - extensão embutida: {agent, task, status, messages[], usage, errorMessage}
+ *  - package pi-subagents: Details.results[] SingleResult compactado no
+ *    final (task="[prompt redacted]", messages removido) com finalOutput,
+ *    toolCalls[{text}], sessionFile, exitCode, error, sessionName e
+ *    progress{status,recentTools,recentOutput,sessionFile}; durante o run
+ *    os updates trazem details.progress[] AgentProgress.
+ * fallbackTask = task real vinda dos argumentos da tool call do pai.
+ */
+export function normalizeSubagentResult(result, fallbackTask = "", { partial = false } = {}) {
   const src = isPlainObject(result) ? result : {};
+  const progress = isPlainObject(src.progress) ? src.progress : {};
+  const rawTask = nonEmptyString(src.task) ?? nonEmptyString(progress.task);
+  const task = rawTask && rawTask !== PROMPT_REDACTED ? rawTask
+    : (nonEmptyString(fallbackTask) ?? "");
+  const status = src.status ?? progress.status
+    ?? (typeof src.exitCode === "number"
+      ? (src.exitCode === 0 && !src.error ? "completed" : "failed")
+      : (partial ? "running" : "completed"));
+  return {
+    agent: nonEmptyString(src.agent) ?? nonEmptyString(progress.agent) ?? "subagent",
+    task,
+    sessionName: nonEmptyString(src.sessionName) ?? nonEmptyString(progress.sessionName),
+    status,
+    messages: Array.isArray(src.messages) ? src.messages.filter(isPlainObject) : [],
+    finalOutput: nonEmptyString(src.finalOutput),
+    toolCalls: Array.isArray(src.toolCalls)
+      ? src.toolCalls.filter((t) => isPlainObject(t) && nonEmptyString(t.text)).map((t) => t.text)
+      : [],
+    recentTools: Array.isArray(progress.recentTools)
+      ? progress.recentTools.filter(isPlainObject).map((t) => [t.tool, typeof t.args === "string" ? t.args : (t.args ? JSON.stringify(t.args) : "")].filter(Boolean).join(" "))
+      : [],
+    recentOutput: Array.isArray(progress.recentOutput)
+      ? progress.recentOutput.filter((l) => typeof l === "string" && l.trim() !== "")
+      : [],
+    sessionFile: nonEmptyString(src.sessionFile) ?? nonEmptyString(progress.sessionFile),
+    error: nonEmptyString(src.error) ?? nonEmptyString(src.errorMessage) ?? nonEmptyString(progress.error),
+    usage: isPlainObject(src.usage) ? src.usage : null,
+    model: nonEmptyString(src.model) ?? nonEmptyString(progress.model),
+    cwd: nonEmptyString(src.cwd),
+    startedAt: isNum(src.startedAt) ? src.startedAt : null,
+    endedAt: isNum(src.endedAt) ? src.endedAt : null,
+  };
+}
+
+export function subagentTitle(norm) {
+  if (norm.sessionName) return truncate(norm.sessionName.replace(/\s+/g, " "), 100);
+  const excerpt = norm.task.replace(/\s+/g, " ").trim();
+  return excerpt ? `${norm.agent}: ${truncate(excerpt, 80)}` : norm.agent;
+}
+
+export function projectSubagentMessages(result, ctx = {}) {
+  const norm = normalizeSubagentResult(result, ctx.fallbackTask ?? "");
   const context = isPlainObject(ctx) ? { ...ctx } : {};
-  const messages = Array.isArray(src.messages) ? src.messages.filter(isPlainObject) : [];
-
-  const hasUser = messages.some((m) => m.role === "user");
-  const all = hasUser || !nonEmptyString(src.task)
-    ? messages
-    : [{ role: "user", content: src.task, timestamp: 0 }, ...messages];
-
-  const entries = all.map((message) => ({
+  let messages = norm.messages;
+  if (messages.length === 0) {
+    // pi-subagents compactado: sem messages. Mostra o que é real —
+    // tarefa, ferramentas executadas, saída recente (running) e o
+    // resultado final/erro — sem inventar transcript.
+    messages = [];
+    if (norm.task) messages.push({ role: "user", content: norm.task, timestamp: 0 });
+    const tools = norm.toolCalls.length ? norm.toolCalls : norm.recentTools;
+    if (tools.length) {
+      messages.push({
+        role: "assistant",
+        content: [{ type: "text", text: `Ferramentas executadas pelo subagente:\n${tools.map((t) => `- ${t}`).join("\n")}` }],
+        timestamp: 0,
+      });
+    }
+    if ((norm.status === "running" || norm.status === "pending") && norm.recentOutput.length) {
+      messages.push({
+        role: "assistant",
+        content: [{ type: "text", text: norm.recentOutput.join("\n") }],
+        timestamp: 0,
+      });
+    }
+    if (norm.finalOutput) {
+      messages.push({ role: "assistant", content: [{ type: "text", text: norm.finalOutput }], timestamp: 0 });
+    } else if (norm.error && norm.status !== "running" && norm.status !== "pending") {
+      messages.push({ role: "assistant", content: [{ type: "text", text: `Erro do subagente: ${norm.error}` }], timestamp: 0 });
+    }
+  } else {
+    const hasUser = messages.some((m) => m.role === "user");
+    if (!hasUser && norm.task) {
+      messages = [{ role: "user", content: norm.task, timestamp: 0 }, ...messages];
+    }
+  }
+  const entries = messages.map((message) => ({
     type: "message",
-    timestamp: isNum(message.timestamp) ? new Date(message.timestamp).toISOString() : undefined,
+    timestamp: isNum(message.timestamp) && message.timestamp > 0 ? new Date(message.timestamp).toISOString() : undefined,
     message,
   }));
-
-  const seed = `${src.agent ?? ""}|${src.task ?? ""}|${JSON.stringify(all[0] ?? null)}`;
+  const seed = `${norm.agent}|${norm.task}|${JSON.stringify(messages[0] ?? null)}`;
   const hash = sha256Hex(seed).slice(0, 12);
   context.idForEntry = (_entry, index) => `msg_sub_${hash}_${index}`;
   if (context.busy === undefined) {
-    context.busy = src.status === "running" || src.status === "pending";
+    context.busy = norm.status === "running" || norm.status === "pending";
   }
   return projectMessages(entries, context);
 }

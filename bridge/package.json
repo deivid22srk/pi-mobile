@@ -1,5 +1,6 @@
 {
   "bin": {
+    "pi-mobile": "bin/pi-mobile-bridge.mjs",
     "pi-mobile-bridge": "bin/pi-mobile-bridge.mjs"
   },
   "description": "Bridge that lets the Pi Mobile Android app drive the Pi coding agent (pi.dev) over LAN/Tailscale",

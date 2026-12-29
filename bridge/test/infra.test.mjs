@@ -480,3 +480,63 @@ test('pi-subagents instalado: extensão embutida não carrega (conflito de tool)
   assert.equal(runtime.userHasSubagentsPackage(), false);
   assert.ok(runtime.commonPiArgs().includes('--extension'));
 });
+
+test('pi-subagents: reconstrução do disco + transcript do sessionFile do filho', async () => {
+  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { BridgeRuntime } = await import('../src/runtime.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'pi-sub-'));
+  const childFile = join(dir, 'filho.jsonl');
+  await writeFile(childFile, [
+    JSON.stringify({ type: 'session', id: 'filho1', cwd: dir, timestamp: new Date().toISOString() }),
+    JSON.stringify({ type: 'message', id: 'e1', parentId: null, timestamp: new Date().toISOString(), message: { role: 'user', content: 'corrigir o seletor', timestamp: 1 } }),
+    JSON.stringify({ type: 'message', id: 'e2', parentId: 'e1', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'corrigido de verdade' }], timestamp: 2 } }),
+  ].join('\n') + '\n');
+  const runtime = new BridgeRuntime({
+    agentDir: dir, sessionDir: join(dir, 'sessions'), stateDir: join(dir, 'state'),
+    defaultCwd: dir, extraExtensions: [],
+  });
+  const parent = {
+    kind: 'real', id: 'ses_pai', cwd: dir, updatedMs: 1000,
+    record: { entries: [
+      { type: 'message', id: 'a1', parentId: null, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'call1', name: 'subagent', arguments: { agent: 'worker', task: 'corrigir o seletor' } }], timestamp: 1 } },
+      { type: 'message', id: 'a2', parentId: 'a1', message: { role: 'toolResult', toolCallId: 'call1', toolName: 'subagent', content: [{ type: 'text', text: 'ok' }], timestamp: 2, details: { mode: 'single', results: [{ index: 0, agent: 'worker', task: '[prompt redacted]', exitCode: 0, finalOutput: 'corrigido de verdade', sessionFile: childFile, toolCalls: [{ text: 'bash npm test' }] }] } } },
+    ] },
+  };
+  const [child] = runtime.virtualChildrenFromRecord(parent);
+  assert.equal(child.task, 'corrigir o seletor');
+  assert.equal(child.title, 'worker: corrigir o seletor');
+  assert.equal(child.status, 'completed');
+  assert.equal(child.sessionFile, childFile);
+  runtime.sessions.set(child.id, child);
+  runtime.refreshSessions = async () => {};
+  const msgs = await runtime.transcript(child);
+  assert.ok(JSON.stringify(msgs).includes('corrigido de verdade'), JSON.stringify(msgs));
+  assert.ok(!JSON.stringify(msgs).includes('[prompt redacted]'));
+});
+
+test('pi-subagents: reconstrução com results embaralhados casa índice/task/id', async () => {
+  const { BridgeRuntime } = await import('../src/runtime.mjs');
+  const runtime = new BridgeRuntime({
+    agentDir: '/tmp', sessionDir: '/tmp/sessions', stateDir: '/tmp/state',
+    defaultCwd: '/tmp', extraExtensions: [],
+  });
+  const mk = (index) => ({ index, agent: 'worker', task: '[prompt redacted]', exitCode: 0, finalOutput: `out${index}` });
+  const parent = {
+    kind: 'real', id: 'ses_pai2', cwd: '/tmp', updatedMs: 1000,
+    record: { entries: [
+      { type: 'message', id: 'a1', parentId: null, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'call9', name: 'subagent', arguments: { tasks: [{ agent: 'worker', task: 'TASK0' }, { agent: 'worker', task: 'TASK1' }, { agent: 'worker', task: 'TASK2' }] } }], timestamp: 1 } },
+      { type: 'message', id: 'a2', parentId: 'a1', message: { role: 'toolResult', toolCallId: 'call9', toolName: 'subagent', content: [], timestamp: 2, details: { results: [mk(2), mk(0), mk(1), mk(9999)] } } },
+    ] },
+  };
+  const children = runtime.virtualChildrenFromRecord(parent);
+  const byIndex = new Map(children.map((c) => [c.index, c]));
+  assert.equal(byIndex.get(2).task, 'TASK2');
+  assert.equal(byIndex.get(0).task, 'TASK0');
+  assert.equal(byIndex.get(1).task, 'TASK1');
+  assert.equal(byIndex.get(2).id, runtime.virtualChildId('ses_pai2', 'call9', 2));
+  assert.equal(new Set(children.map((c) => c.id)).size, children.length, 'sem colisão de id');
+  assert.equal(children[3].index, 1003, 'inválido vira sentinela 1000+posição');
+  assert.equal(children[3].id, runtime.virtualChildId('ses_pai2', 'call9', 1003));
+});

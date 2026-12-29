@@ -1,19 +1,27 @@
 #!/usr/bin/env node
-// pi-mobile-bridge: ponte entre o app Pi Mobile (Android) e o Pi (pi.dev)
-// rodando nesta máquina. Sem `pi-mobile-bridge --pair` ela sobe o servidor
-// e imprime o código/link de pareamento; com --pair só imprime um código
-// novo (válido por 10 minutos, uso único) e sai — funciona com a ponte já
-// rodando em outro terminal, porque o código fica em arquivo no state dir.
+// pi-mobile-bridge / pi-mobile: ponte entre o app Pi Mobile (Android) e o
+// Pi (pi.dev) nesta máquina. Sem flags sobe o servidor e imprime o
+// pareamento (com menu interativo se for terminal); --pair só imprime um
+// código novo e sai; --install cria o comando global `pi-mobile`.
 
-import { hostname } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { CredentialStore, discoverUrls, pairingLink, resolveConfig } from '../src/config.mjs';
 import { createBridge } from '../src/server.mjs';
+import {
+  banner, checkBridgeUpdate, colorsEnabled, copyToClipboard,
+  installPiMobileCommand, isPiMobileInstalled, makePalette, pairingLines,
+  pullBridgeUpdate, startKeyMenu, statusLines,
+} from '../src/cli-ui.mjs';
 
-const HELP = `pi-mobile-bridge — ponte Pi Mobile <-> Pi (pi.dev)
+const HELP = `pi-mobile — ponte Pi Mobile <-> Pi (pi.dev)
 
 Uso:
-  pi-mobile-bridge [opções]     sobe a ponte e imprime o pareamento
-  pi-mobile-bridge --pair      imprime um código/link de pareamento novo e sai
+  pi-mobile [opções]           sobe a ponte e imprime o pareamento
+  pi-mobile --pair            imprime um código/link de pareamento novo e sai
+  pi-mobile --install         instala o comando global pi-mobile em ~/.local/bin
+
+No terminal, com a ponte no ar: [c] copiar link  [n] novo código
+[u] verificar atualização da ponte  [i] instalar comando pi-mobile  [q] sair
 
 Opções:
   --host <ip>          bind (default 0.0.0.0, LAN/Tailscale)
@@ -33,27 +41,36 @@ Opções:
 
 Ambiente: PI_BIN, PI_BRIDGE_HOST, PI_BRIDGE_PORT, PI_BRIDGE_PASSWORD,
 PI_BRIDGE_STATE_DIR, PI_CODING_AGENT_DIR, PI_CODING_AGENT_SESSION_DIR.
+NO_COLOR desliga as cores.
 
 Segurança: quem alcança a ponte e pareia executa código nesta máquina
 (ferramentas do Pi, bash). Use só em LAN confiável ou Tailscale/VPN.
 Username do Basic: pi (a senha é o token do pareamento).
 `;
 
+const palette = makePalette(colorsEnabled({ isTTY: process.stdout.isTTY, env: process.env }));
+
 function printPairing(config, credentials) {
   const { code, expiresAt } = credentials.createPairingCode();
   const urls = discoverUrls(config.host, config.port);
   const link = pairingLink(code, urls, hostname());
   const minutes = Math.max(1, Math.round((expiresAt - Date.now()) / 60_000));
+  console.log(pairingLines(palette, { code, directLinks: link.directLinks, json: link.json, minutes }));
   console.log('');
-  console.log(`Pareamento (código de uso único, expira em ~${minutes} min):`);
-  console.log(`  Código: ${code}`);
-  for (const direct of link.directLinks) console.log(`  Link:   ${direct}`);
-  console.log(`  JSON:   ${link.json}`);
-  console.log('  No app Pi Mobile: escaneie/cole o link ou o JSON, ou conecte');
-  console.log('  manualmente com a URL acima, username "pi" e a senha que o');
-  console.log('  pareamento entrega. Código novo a qualquer hora: pi-mobile-bridge --pair');
-  console.log('');
-  return code;
+  return link;
+}
+
+async function runInstall() {
+  const result = await installPiMobileCommand({ home: homedir() });
+  console.log(result.alreadyInstalled
+    ? `  Comando pi-mobile já instalado: ${result.target}`
+    : `  ${palette.green('✓')} Comando pi-mobile instalado: ${result.target}`);
+  if (!result.inPath) {
+    console.log(`  ${palette.yellow('⚠')} ${result.dir} não está no PATH. Adicione ao ~/.bashrc ou ~/.zshrc:`);
+    console.log(`      ${result.pathHint}`);
+  }
+  console.log('  Uso: pi-mobile        (sobe a ponte)');
+  console.log('       pi-mobile --pair (código novo)');
 }
 
 async function main() {
@@ -61,19 +78,20 @@ async function main() {
   try {
     config = resolveConfig(process.argv.slice(2), process.env);
   } catch (err) {
-    console.error(`pi-mobile-bridge: ${err.message}`);
+    console.error(`pi-mobile: ${err.message}`);
     console.error('Rode com --help para ver as opções.');
     process.exit(2);
   }
   if (config.help) { console.log(HELP); return; }
   if (config.version) { console.log('pi-mobile-bridge 0.1.0'); return; }
+  if (config.install) { await runInstall(); return; }
 
   const credentials = new CredentialStore(config.stateDir);
   credentials.ensureToken();
 
   if (config.pair) {
     printPairing(config, credentials);
-    console.log('Se a ponte ainda não estiver rodando, suba com: pi-mobile-bridge');
+    console.log('Se a ponte ainda não estiver rodando, suba com: pi-mobile');
     return;
   }
 
@@ -83,25 +101,65 @@ async function main() {
   const { port } = await bridge.listen();
   config.port = port;
   const urls = discoverUrls(config.host, port);
-  console.log('Pi Mobile bridge no ar.');
-  for (const url of urls) console.log(`  ${url}`);
-  console.log(`  Pi: ${config.piBin} | sessões: ${config.sessionDir} | pasta padrão: ${config.defaultCwd}`);
-  console.log('  AVISO: quem pareia executa código nesta máquina via Pi. LAN confiável ou Tailscale apenas.');
-  if (!config.noPair) printPairing(config, credentials);
+  console.log(banner(palette));
+  console.log(statusLines(palette, {
+    urls, piBin: config.piBin, sessionDir: config.sessionDir, defaultCwd: config.defaultCwd,
+  }));
+  let currentLink = config.noPair ? null : printPairing(config, credentials);
+  if (!(await isPiMobileInstalled({ home: homedir() }))) {
+    console.log(`  ${palette.dim('Dica: rode pi-mobile-bridge --install p/ subir com só `pi-mobile`.')}`);
+  }
 
+  let stopMenu = null;
   let closing = false;
   const shutdown = async (signal) => {
     if (closing) process.exit(1);
     closing = true;
+    stopMenu?.();
     console.log(`\nEncerrando (${signal})...`);
     await bridge.close().catch(() => {});
     process.exit(0);
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+  let updateAvailable = false;
+  stopMenu = startKeyMenu({
+    palette,
+    handlers: {
+      c: async () => {
+        if (!currentLink) currentLink = printPairing(config, credentials);
+        const text = currentLink.directLinks[0] ?? currentLink.json;
+        const via = await copyToClipboard(text);
+        console.log(via === 'osc52'
+          ? `  Link enviado p/ área de transferência via OSC52 (se o terminal não aceitar, copie: ${text})`
+          : via
+            ? `  ${palette.green('✓')} Link de pareamento copiado (${via}).`
+            : `  Copie manualmente: ${text}`);
+      },
+      n: async () => { currentLink = printPairing(config, credentials); },
+      u: async () => {
+        if (updateAvailable) {
+          const pulled = await pullBridgeUpdate();
+          console.log(`  ${pulled.ok ? palette.green('✓') : palette.red('✗')} ${pulled.message}`);
+          if (pulled.ok) updateAvailable = false;
+          return;
+        }
+        console.log('  Verificando atualização da ponte...');
+        const check = await checkBridgeUpdate();
+        console.log(`  ${check.message}`);
+        if (check.status === 'update-available') {
+          updateAvailable = true;
+          console.log(`  Pressione ${palette.bold('[u]')} de novo p/ atualizar (git pull --ff-only).`);
+        }
+      },
+      i: async () => { await runInstall(); },
+      q: async () => { await shutdown('q'); },
+    },
+  });
 }
 
 main().catch((err) => {
-  console.error(`pi-mobile-bridge: ${err?.stack ?? err}`);
+  console.error(`pi-mobile: ${err?.stack ?? err}`);
   process.exit(1);
 });

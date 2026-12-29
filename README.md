@@ -45,6 +45,23 @@ phone (Pi Mobile)  ⇄  pi-mobile-bridge (your machine)  ⇄  pi --mode rpc
 
 Need a fresh pairing code later? Run `pi-mobile-bridge --pair`.
 
+### The `pi-mobile` command
+
+Install a global `pi-mobile` command once (no sudo; creates a small wrapper
+in `~/.local/bin` pointing at this clone, so `git pull` updates it):
+
+```sh
+cd bridge
+node bin/pi-mobile-bridge.mjs --install
+```
+
+Then, from any folder: `pi-mobile` starts the bridge, `pi-mobile --pair`
+prints a fresh pairing code. If `~/.local/bin` is not on your `PATH`, the
+installer prints the line to add to your shell profile. In a terminal, the
+running bridge shows a key menu: `[c]` copy pairing link, `[n]` new code,
+`[u]` check for bridge updates (and pull), `[i]` install the command,
+`[q]` quit.
+
 ## Download and updates
 
 The app version is fixed at **0.0.1**; builds differ by commit. Every push
@@ -89,10 +106,11 @@ node bin/pi-mobile-bridge.mjs
 (No Pi yet and prefer npm? `pkg install -y nodejs` and
 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` also work.)
 
-Next times, just this:
+Or install the global command once (`node bin/pi-mobile-bridge.mjs --install`
+inside `bridge/`) and next times just run:
 
 ```sh
-cd ~/pi-mobile/bridge && export PATH="$HOME/.local/bin:$PATH" && termux-wake-lock && node bin/pi-mobile-bridge.mjs
+termux-wake-lock && pi-mobile
 ```
 
 ## Subagents
