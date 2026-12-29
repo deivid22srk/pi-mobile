@@ -37,7 +37,10 @@ export async function createBridge(config, { log = () => {} } = {}) {
         server.listen(config.port, config.host, () => {
           server.removeListener('error', reject);
           const address = server.address();
-          resolve({ host: config.host, port: address.port });
+          config.port = address.port;
+          runtime.customProviders.reconcileProxyPort()
+            .catch(() => {})
+            .finally(() => resolve({ host: config.host, port: address.port }));
         });
       });
     },

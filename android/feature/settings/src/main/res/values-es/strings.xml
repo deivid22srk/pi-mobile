@@ -135,6 +135,11 @@
     <string name="settings_connections_environment_only">%1$s está configurado con variables de entorno en %2$s. No hay nada que conectar desde tu %3$s.</string>
     <string name="settings_connections_key_description">Introduce tu clave API de %1$s para usar los modelos de %1$s en OpenCode.</string>
     <string name="settings_connections_key_label">Clave API de %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Continuar</string>
     <string name="settings_connections_skip">Omitir</string>
     <string name="settings_connections_cancel">Cancelar</string>

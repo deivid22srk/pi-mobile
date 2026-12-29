@@ -708,7 +708,7 @@ internal data class IntegrationPayload(
     data class Status(val message: String? = null)
 
     @Serializable
-    data class Experimental(val identity: String? = null)
+    data class Experimental(val identity: String? = null, val keyCount: Int? = null)
 
     @Serializable
     data class Method(

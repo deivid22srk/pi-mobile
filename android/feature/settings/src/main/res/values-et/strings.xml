@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">%1$s on keskkonnamuutujatega seadistatud (%2$s). Siin (%3$s) pole vaja midagi ühendada.</string>
     <string name="settings_connections_key_description">Sisesta oma %1$s API klahv, et kasutada OpenCode\'is %1$s mudeleid.</string>
     <string name="settings_connections_key_label">%1$s API klahv</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Jätka</string>
     <string name="settings_connections_skip">Jäta vahele</string>
     <string name="settings_connections_cancel">Tühista</string>

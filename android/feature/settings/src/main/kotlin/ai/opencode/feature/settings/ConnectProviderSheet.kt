@@ -287,7 +287,13 @@ private fun AccountsStep(state: ConnectionsFeature.State, integration: OpenCodeI
 private fun AccountRow(integration: OpenCodeIntegration, account: OpenCodeAccount, step: Step.Accounts, send: (Action) -> Unit) {
     val credentialID = account.credentialID
     val name = accountName(account)
-    val detail = if (account.problem != null) stringResource(R.string.settings_connections_needs_sign_in) else account.methodTitle
+    val keyCount = account.keyCount
+    val detail = when {
+        account.problem != null -> stringResource(R.string.settings_connections_needs_sign_in)
+        keyCount != null && keyCount > 1 ->
+            stringResource(R.string.settings_connections_keys_saved, keyCount)
+        else -> account.methodTitle
+    }
     if (credentialID == null) {
         SettingsRowFrame {
             SettingsRowText(name, detail, Modifier.weight(1f))
@@ -487,8 +493,12 @@ private fun SkipButton(field: OpenCodeFormField, send: (Action) -> Unit) {
 @Composable
 private fun KeyStep(state: ConnectionsFeature.State, integration: OpenCodeIntegration, step: Step.Key, send: (Action) -> Unit) {
     // The key is a credential: it is never saved with the page's state, and screenshots leave it out.
-    var key by remember { mutableStateOf("") }
     HidesFromScreenshots()
+    if (integration.id == "pi-custom-provider") {
+        MultiKeyStep(state, integration, step, send)
+        return
+    }
+    var key by remember { mutableStateOf("") }
     val submit = { send(Action.KeySubmitted(key)) }
     Body(stringResource(R.string.settings_connections_key_description, integration.name))
     OpenCodeTextField(
@@ -504,6 +514,49 @@ private fun KeyStep(state: ConnectionsFeature.State, integration: OpenCodeIntegr
     )
     ErrorLine(step.error)
     BusyButton(stringResource(R.string.settings_connections_continue), step.isSubmitting, key.isNotBlank(), submit)
+    SettingsFooterText(stringResource(R.string.settings_connections_key_footer, state.server.friendlyName, ThisDevice.name))
+}
+
+/** Custom providers accept several keys; the bridge fails over between them automatically. */
+@Composable
+private fun MultiKeyStep(state: ConnectionsFeature.State, integration: OpenCodeIntegration, step: Step.Key, send: (Action) -> Unit) {
+    var keys by remember { mutableStateOf(listOf("")) }
+    val submit = { send(Action.KeySubmitted(ProviderKeys.join(keys))) }
+    Body(stringResource(R.string.settings_connections_keys_description))
+    keys.forEachIndexed { index, key ->
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            OpenCodeTextField(
+                value = key,
+                onValueChange = { value -> keys = keys.mapIndexed { i, old -> if (i == index) value else old } },
+                modifier = Modifier.weight(1f),
+                label = stringResource(R.string.settings_connections_key_number, index + 1),
+                textStyle = OpenCodeTextFieldDefaults.textStyle.copy(textDirection = TextDirection.Ltr),
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+            )
+            if (keys.size > 1) {
+                IconButton(onClick = { keys = keys.filterIndexed { i, _ -> i != index } }) {
+                    OpenCodeIcon(
+                        SFSymbol.Trash,
+                        contentDescription = stringResource(R.string.settings_connections_remove_key, index + 1),
+                        size = 18.dp,
+                        tint = OpenCodeTheme.colors.destructive,
+                    )
+                }
+            }
+        }
+    }
+    if (ProviderKeys.canAdd(keys)) {
+        OpenCodeSecondaryButton(
+            stringResource(R.string.settings_connections_add_key),
+            onClick = { keys = keys + "" },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    ErrorLine(step.error)
+    BusyButton(stringResource(R.string.settings_connections_continue), step.isSubmitting, ProviderKeys.canSubmit(keys), submit)
     SettingsFooterText(stringResource(R.string.settings_connections_key_footer, state.server.friendlyName, ThisDevice.name))
 }
 

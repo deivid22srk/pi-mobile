@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">%1$s har konfigurerats med miljövariabler på %2$s. Det finns inget att ansluta från denna %3$s.</string>
     <string name="settings_connections_key_description">Ange din API-nyckel för %1$s om du vill använda modeller från %1$s i OpenCode.</string>
     <string name="settings_connections_key_label">API-nyckel för %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Fortsätt</string>
     <string name="settings_connections_skip">Hoppa över</string>
     <string name="settings_connections_cancel">Avbryt</string>

@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">%1$s को %2$s पर एनवायरनमेंट वेरिएबल से सेट किया गया है। इस %3$s से कनेक्ट करने के लिए कुछ नहीं है।</string>
     <string name="settings_connections_key_description">OpenCode में %1$s मॉडल का उपयोग करने के लिए अपनी %1$s API कुंजी दर्ज करें।</string>
     <string name="settings_connections_key_label">%1$s API कुंजी</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">जारी रखें</string>
     <string name="settings_connections_skip">छोड़ें</string>
     <string name="settings_connections_cancel">रद्द करें</string>

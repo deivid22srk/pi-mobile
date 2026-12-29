@@ -135,6 +135,11 @@
     <string name="settings_connections_environment_only">%1$s је подешен преко променљивих окружења на %2$s. Нема шта да се повеже на овај %3$s.</string>
     <string name="settings_connections_key_description">Унесите свој %1$s API кључ да бисте користили %1$s моделе у апликацији OpenCode.</string>
     <string name="settings_connections_key_label">%1$s API кључ</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Настави</string>
     <string name="settings_connections_skip">Прескочи</string>
     <string name="settings_connections_cancel">Откажи</string>

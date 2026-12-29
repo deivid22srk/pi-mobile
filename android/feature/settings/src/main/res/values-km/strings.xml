@@ -129,6 +129,11 @@
     <string name="settings_connections_environment_only">%1$s ត្រូវបានរៀបចំជាមួយអថេរបរិស្ថាននៅលើ %2$s។ មិនមានអ្វីត្រូវភ្ជាប់ពី %3$s នេះទេ។</string>
     <string name="settings_connections_key_description">បញ្ចូលសោ API %1$s របស់អ្នក ដើម្បីប្រើម៉ូដែល %1$s ក្នុង OpenCode។</string>
     <string name="settings_connections_key_label">សោ API %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">បន្ត</string>
     <string name="settings_connections_skip">រំលង</string>
     <string name="settings_connections_cancel">បោះបង់</string>

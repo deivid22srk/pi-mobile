@@ -103,6 +103,8 @@ data class OpenCodeAccount(
     val problem: String? = null,
     /** The identity the sign-in belongs to. Everything that uses it shares it, so it can't be renamed and removing it signs them all out. */
     val identity: String? = null,
+    /** Saved API keys with automatic failover (Pi bridge custom providers); null when unknown. */
+    val keyCount: Int? = null,
 ) {
     enum class Method(val rawValue: String) {
         OAuth("oauth"), Key("key"), External("external"), Environment("environment");

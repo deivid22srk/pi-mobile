@@ -24,6 +24,7 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { HttpError, base64urlDecode, base64urlEncode, isPlainObject } from "./util.mjs";
+import { MAX_PROVIDER_KEYS, generateProxyToken } from "./provider-proxy.mjs";
 
 export const CUSTOM_PROVIDER_INTEGRATION_ID = "pi-custom-provider";
 export const CUSTOM_PROVIDER_APIS = Object.freeze([
@@ -143,29 +144,54 @@ function validateConnectInput(body) {
 
   // O app exige chave não vazia na tela; a ponte aceita vazia também
   // (provedor local) e grava a dummy — ver LOCAL_PROVIDER_DUMMY_KEY.
-  const key = typeof body?.key === "string" ? body.key.trim() : "";
-  return { name, baseUrl, modelIds, api: apiRaw, key };
+  // Várias chaves: uma por linha em body.key (app junta a lista assim);
+  // failover entre elas é do proxy local (provider-proxy.mjs).
+  const rawKeys = [
+    ...(typeof body?.key === "string" ? body.key.split(/\r?\n/) : []),
+    ...(typeof answer.keys === "string" ? answer.keys.split(/\r?\n/) : []),
+  ].map((k) => k.trim()).filter(Boolean);
+  const keys = [...new Set(rawKeys)];
+  if (keys.length > MAX_PROVIDER_KEYS) {
+    throw authError(`Chaves demais (máx. ${MAX_PROVIDER_KEYS} por provedor).`);
+  }
+  for (const key of keys) {
+    if (key.length > 500) {
+      throw authError("Uma das chaves de API é longa demais (máx. 500 caracteres).");
+    }
+  }
+  return { name, baseUrl, modelIds, api: apiRaw, keys };
 }
 
 export class CustomProviderStore {
-  constructor(agentDir) {
+  constructor(agentDir, { keyStore = null, proxyPort = () => 0 } = {}) {
     this.agentDir = agentDir;
     this.modelsPath = join(agentDir, "models.json");
+    this.keyStore = keyStore; // ProviderKeyStore: chaves reais do failover
+    this.proxyPort = proxyPort; // porta atual da ponte (baseUrl do proxy)
     this._chain = Promise.resolve(); // serializa mutações
   }
 
   /** Payload da integração p/ GET /api/integration (sem nenhuma chave). */
   async integrationPayload() {
     const providers = await this._listCustomProviders().catch(() => []);
-    return {
-      id: CUSTOM_PROVIDER_INTEGRATION_ID,
-      name: "Provedor personalizado",
-      connections: providers.map((p) => ({
+    const connections = [];
+    for (const p of providers) {
+      const keyCount = this.keyStore
+        ? await this.keyStore.keyCount(p.id).catch(() => 0)
+        : 0;
+      connections.push({
         type: "credential",
         id: credentialIdForProvider(p.id),
         label: p.name,
         method: "key",
-      })),
+        // Só a contagem: app mostra "N chaves (failover)" sem ver valores.
+        ...(keyCount > 0 ? { experimental: { keyCount } } : {}),
+      });
+    }
+    return {
+      id: CUSTOM_PROVIDER_INTEGRATION_ID,
+      name: "Provedor personalizado",
+      connections,
       methods: [this._keyMethod()],
     };
   }
@@ -178,7 +204,7 @@ export class CustomProviderStore {
           key: "name",
           type: "string",
           title: "Nome do provedor",
-          description: "Nome exibido no seletor de modelos. Na etapa da chave, provedor local sem chave (Ollama, LM Studio): digite local.",
+          description: "Nome exibido no seletor de modelos. Na etapa da chave dá p/ adicionar várias chaves (failover automático); provedor local sem chave (Ollama, LM Studio): digite local.",
           placeholder: "Meu provedor",
           required: true,
         },
@@ -238,16 +264,93 @@ export class CustomProviderStore {
             : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         };
       });
+      // Failover: 2+ chaves (ou provedor já migrado) vão p/ o proxy local;
+      // models.json guarda só o token dummy e a URL loopback da ponte.
+      // 1 chave nova continua direta (Pi CLI fora da ponte segue usando).
+      // Arquivo de chaves corrompido bloqueia qualquer connect: sem saber
+      // se há entrada migrada, conectar direto reteria chaves em silêncio.
+      await this.keyStore?.assertHealthy();
+      const realKeys = input.keys.filter((k) => k !== LOCAL_PROVIDER_DUMMY_KEY);
+      const existingEntry = this.keyStore
+        ? await this.keyStore.get(providerId).catch(() => null)
+        : null;
+      if (realKeys.length >= 2 && !this.keyStore) {
+        throw authError("Failover de chaves indisponível nesta ponte.", 500);
+      }
+      const useProxy = this.keyStore !== null
+        && realKeys.length > 0
+        && (realKeys.length >= 2 || existingEntry !== null);
+      let baseUrl = input.baseUrl;
+      let apiKey = realKeys.length > 0
+        ? escapeLiteralApiKey(realKeys[0])
+        : LOCAL_PROVIDER_DUMMY_KEY;
+      if (useProxy) {
+        const port = this.proxyPort();
+        if (!port) {
+          throw authError("A ponte está sem porta fixa; reinicie com --port p/ usar várias chaves.", 500);
+        }
+        const token = existingEntry?.token ?? generateProxyToken();
+        await this.keyStore.set(providerId, {
+          baseUrl: input.baseUrl, api: input.api, token, keys: realKeys,
+        });
+        baseUrl = `http://127.0.0.1:${port}/proxy/${providerId}`;
+        apiKey = token;
+      } else if (existingEntry && this.keyStore) {
+        // Sem chave real (local): sai do proxy, chaves reais apagadas.
+        // Com 1 chave real e já migrado, continua no proxy (token estável).
+        await this.keyStore.delete(providerId);
+      }
       providers[providerId] = {
         ...existing, // campos desconhecidos do provedor sobrevivem
         name: input.name,
-        baseUrl: input.baseUrl,
+        baseUrl,
         api: input.api,
-        apiKey: input.key ? escapeLiteralApiKey(input.key) : LOCAL_PROVIDER_DUMMY_KEY,
+        apiKey,
         models,
       };
-      await this._writeModelsDoc(doc);
+      try {
+        await this._writeModelsDoc(doc);
+      } catch (err) {
+        // Compensa: sem models.json novo, entrada de chaves não fica órfã
+        // nem some deixando o provedor apontando p/ proxy sem chaves.
+        if (this.keyStore && (useProxy || existingEntry)) {
+          if (existingEntry) await this.keyStore.set(providerId, existingEntry).catch(() => {});
+          else await this.keyStore.delete(providerId).catch(() => {});
+        }
+        throw err;
+      }
       return { providerId };
+    });
+  }
+
+  /**
+   * Porta da ponte mudou entre reinícios: reescreve a baseUrl loopback dos
+   * provedores migrados p/ a porta atual (senão o Pi chama porta morta).
+   */
+  async reconcileProxyPort() {
+    const port = this.proxyPort();
+    if (!port || !this.keyStore) return 0;
+    return this._mutate(async () => {
+      const ids = await this.keyStore.ids().catch(() => []);
+      if (ids.length === 0) return 0;
+      let doc;
+      try {
+        doc = await this._readModelsDoc();
+      } catch {
+        return 0; // models.json corrompido: não toca
+      }
+      let changed = 0;
+      for (const id of ids) {
+        const provider = doc.providers[id];
+        if (!isPlainObject(provider)) continue;
+        const wanted = `http://127.0.0.1:${port}/proxy/${id}`;
+        if (provider.baseUrl !== wanted) {
+          provider.baseUrl = wanted;
+          changed += 1;
+        }
+      }
+      if (changed > 0) await this._writeModelsDoc(doc);
+      return changed;
     });
   }
 
@@ -259,8 +362,22 @@ export class CustomProviderStore {
       if (!isPlainObject(doc.providers[providerId])) {
         throw authError("Provedor não encontrado (já removido?).", 404);
       }
+      // Chaves primeiro: se apagar falhar, provedor segue listado e o
+      // usuário tenta de novo — nunca sobra relay órfão sem dono no app.
+      const snapshot = this.keyStore
+        ? await this.keyStore.get(providerId).catch(() => null)
+        : null;
+      await this.keyStore?.delete(providerId);
       delete doc.providers[providerId];
-      await this._writeModelsDoc(doc);
+      try {
+        await this._writeModelsDoc(doc);
+      } catch (err) {
+        // Compensa: escrita falhou, chaves voltam (usuário não redigita).
+        if (snapshot && this.keyStore) {
+          await this.keyStore.set(providerId, snapshot).catch(() => {});
+        }
+        throw err;
+      }
       return { providerId };
     });
   }

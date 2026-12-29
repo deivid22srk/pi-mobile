@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">Το %1$s έχει ρυθμιστεί με μεταβλητές περιβάλλοντος στο %2$s. Δεν χρειάζεται σύνδεση από αυτό το %3$s.</string>
     <string name="settings_connections_key_description">Εισαγάγετε το API κλειδί %1$s για να χρησιμοποιείτε μοντέλα %1$s στο OpenCode.</string>
     <string name="settings_connections_key_label">API κλειδί %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Συνέχεια</string>
     <string name="settings_connections_skip">Παράλειψη</string>
     <string name="settings_connections_cancel">Ακύρωση</string>

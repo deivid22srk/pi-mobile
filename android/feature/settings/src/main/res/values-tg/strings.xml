@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">%1$s тавассути тағйирёбандаҳои муҳит дар %2$s танзим шудааст. Аз ин %3$s чизе барои пайваст кардан нест.</string>
     <string name="settings_connections_key_description">Барои истифодаи моделҳои %1$s дар OpenCode, API калиди %1$s-ро ворид кунед.</string>
     <string name="settings_connections_key_label">API калиди %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Давом додан</string>
     <string name="settings_connections_skip">Гузаштан</string>
     <string name="settings_connections_cancel">Бекор кардан</string>

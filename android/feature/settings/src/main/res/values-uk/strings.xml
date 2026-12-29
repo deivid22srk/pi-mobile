@@ -138,6 +138,11 @@
     <string name="settings_connections_environment_only">%1$s налаштовано за допомогою змінних середовища на %2$s. Через цей %3$s нічого підключати не потрібно.</string>
     <string name="settings_connections_key_description">Введіть ключ API %1$s, щоб використовувати моделі %1$s в OpenCode.</string>
     <string name="settings_connections_key_label">Ключ API %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Продовжити</string>
     <string name="settings_connections_skip">Пропустити</string>
     <string name="settings_connections_cancel">Скасувати</string>

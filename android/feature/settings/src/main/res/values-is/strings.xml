@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">%1$s er sett upp með umhverfisbreytum á %2$s. Þessi %3$s þarf enga tengingu.</string>
     <string name="settings_connections_key_description">Sláðu inn %1$s API lykilinn þinn til að nota %1$s líkön í OpenCode.</string>
     <string name="settings_connections_key_label">%1$s API lykill</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Halda áfram</string>
     <string name="settings_connections_skip">Sleppa</string>
     <string name="settings_connections_cancel">Hætta við</string>

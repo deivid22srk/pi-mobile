@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">%1$s is ingesteld met omgevingsvariabelen op %2$s. Je hoeft vanaf deze %3$s niets te verbinden.</string>
     <string name="settings_connections_key_description">Voer je API-sleutel van %1$s in om modellen van %1$s in OpenCode te gebruiken.</string>
     <string name="settings_connections_key_label">API-sleutel van %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Doorgaan</string>
     <string name="settings_connections_skip">Overslaan</string>
     <string name="settings_connections_cancel">Annuleren</string>

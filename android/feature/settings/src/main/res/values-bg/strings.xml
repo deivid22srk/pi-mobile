@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">%1$s е настроен с променливи на средата на %2$s. Няма какво да се свързва от този %3$s.</string>
     <string name="settings_connections_key_description">Въведете своя API ключ за %1$s, за да използвате моделите на %1$s в OpenCode.</string>
     <string name="settings_connections_key_label">API ключ за %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Продължи</string>
     <string name="settings_connections_skip">Пропускане</string>
     <string name="settings_connections_cancel">Отказ</string>

@@ -81,6 +81,15 @@ const DELAY_MS = (() => {
   return Number.isFinite(n) && n >= 0 ? n : 400;
 })();
 const LOG_PATH = process.env.FAKE_PI_LOG || null;
+// FAKE_PI_GOAL=1: imita o pi-goal-x (comandos goal/goal-pause/... de
+// extensão). FAKE_PI_GOAL_FILE aponta o active_goal_*.md que pause/resume
+// reescrevem e clear apaga (+ entry pi-goal-focus null), como o real.
+// Clear pede ctx.ui.confirm e só apaga/desfoca após a resposta; clear de
+// goal complete é só notify (o pi-goal-x desfocou no load, sem appendar
+// foco null) — quem desfoca de verdade é o goal-unfocus.
+const GOAL_ENABLED = process.env.FAKE_PI_GOAL === "1";
+const GOAL_FILE = process.env.FAKE_PI_GOAL_FILE || null;
+const GOAL_COMMANDS = ["goal", "goal-pause", "goal-resume", "goal-clear", "goal-unfocus"];
 
 const FAKE_MODEL = {
   id: "fake-1",
@@ -1042,6 +1051,19 @@ const SLASH_COMMANDS = [
       origin: "top-level",
     },
   },
+  ...(GOAL_ENABLED
+    ? GOAL_COMMANDS.map((name) => ({
+        name,
+        description: `Comando ${name} falso (pi-goal-x)`,
+        source: "extension",
+        sourceInfo: {
+          path: "/fake/extensions/pi-goal-x.ts",
+          source: "local",
+          scope: "user",
+          origin: "top-level",
+        },
+      }))
+    : []),
 ];
 
 /** Classifica a mensagem: extensão (handled), skill/template (expande) ou normal. */
@@ -1050,6 +1072,8 @@ function classifyMessage(message) {
   if (!m) return { kind: "normal", expandedText: message };
   const [, name, rest = ""] = m;
   if (name === "fake-ext") return { kind: "extension", args: rest };
+  if (GOAL_ENABLED && GOAL_COMMANDS.includes(name))
+    return { kind: "extension", args: rest, goalCommand: name };
   if (name === "skill:fake-skill")
     return {
       kind: "expanded",
@@ -1144,9 +1168,63 @@ async function handlePromptLike(cmd, kind) {
       respond(cmd, false, undefined, "Extension commands must be sent via prompt");
       return;
     }
+    // Marcadores do /fake-ext p/ testes da ponte: FAIL_FAST erra na hora,
+    // FAIL_LATE erra após 700ms (depois do ack curto da ponte) e
+    // RELEASE_QUEUE solta um prompt segurado por HOLD_QUEUE.
+    if (!classified.goalCommand && classified.args.includes("FAIL_FAST")) {
+      respond(cmd, false, undefined, "fake-ext explodiu rápido");
+      return;
+    }
+    if (!classified.goalCommand && classified.args.includes("FAIL_LATE")) {
+      await new Promise((r) => setTimeout(r, 700));
+      respond(cmd, false, undefined, "fake-ext explodiu tarde");
+      return;
+    }
+    if (!classified.goalCommand && classified.args.includes("RELEASE_QUEUE") && !S.streaming) {
+      const next = S.queues.steering.shift() || S.queues.followUp.shift();
+      if (next) {
+        emitQueueUpdate();
+        startLoop(next);
+      }
+    }
+    if (classified.goalCommand && GOAL_FILE) {
+      // Efeito em disco do pi-goal-x: pause/resume reescrevem o status do
+      // arquivo do pool; clear arquiva (some do pool) e desfoca a sessão,
+      // mas só depois do ctx.ui.confirm; unfocus só appenda foco null.
+      try {
+        if (classified.goalCommand === "goal-unfocus") {
+          appendEntry("custom", {
+            customType: "pi-goal-focus",
+            data: { version: 1, focusedGoalId: null, reason: "unfocused" },
+          });
+        } else if (classified.goalCommand === "goal-clear") {
+          const text = fs.readFileSync(GOAL_FILE, "utf8");
+          const status = /"status":\s*"([^"]*)"/.exec(text)?.[1];
+          if (status !== "complete") {
+            const resp = await uiRequest("confirm", {
+              title: "Limpar goal?",
+              message: "Arquivar o goal atual e desfocar a sessão?",
+            });
+            if (resp.confirmed) {
+              fs.rmSync(GOAL_FILE, { force: true });
+              appendEntry("custom", {
+                customType: "pi-goal-focus",
+                data: { version: 1, focusedGoalId: null, reason: "cleared" },
+              });
+            }
+          }
+          // complete: pi-goal-x já desfocou no load; clear vira notify
+          // sem appendar foco null (o trap que prende o painel).
+        } else if (classified.goalCommand !== "goal") {
+          const status = classified.goalCommand === "goal-pause" ? "paused" : "active";
+          const text = fs.readFileSync(GOAL_FILE, "utf8");
+          fs.writeFileSync(GOAL_FILE, text.replace(/"status":\s*"[^"]*"/, `"status": "${status}"`));
+        }
+      } catch { /* fixture de goal ausente: comando vira notify só */ }
+    }
     await uiRequest(
       "notify",
-      { message: `Comando fake-ext executado: ${classified.args}`.trim(), notifyType: "info" },
+      { message: `Comando ${classified.goalCommand ?? "fake-ext"} executado: ${classified.args}`.trim(), notifyType: "info" },
       { wait: false },
     );
     respond(cmd, true, { disposition: "handled" });
@@ -1158,6 +1236,15 @@ async function handlePromptLike(cmd, kind) {
     expandedFromSlash: classified.kind === "expanded",
     images: Array.isArray(cmd.images) ? cmd.images : [],
   };
+  // HOLD_QUEUE: steer/follow_up enfileira sem agent_start (como um prompt
+  // atrás de um handler de extensão pendente no Pi real); só roda quando
+  // /fake-ext RELEASE_QUEUE solta a fila.
+  if (!S.streaming && kind !== "prompt" && message.includes("HOLD_QUEUE")) {
+    S.queues[kind === "steer" ? "steering" : "followUp"].push(item);
+    emitQueueUpdate();
+    respond(cmd, true, { disposition: "queued" });
+    return;
+  }
   if (S.streaming) {
     const behavior =
       kind === "steer"

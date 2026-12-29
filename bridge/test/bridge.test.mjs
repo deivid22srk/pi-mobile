@@ -136,6 +136,23 @@ async function createSession(ctx, id = 'ses_test1') {
   return res.json.data;
 }
 
+// Espera uma permissão (confirm de extensão) pendente da sessão e responde.
+async function replyPendingPermission(ctx, sessionId, decision = 'once', timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const perms = await ctx.req('GET', `/api/permission/request?location%5Bdirectory%5D=${ctx.cwd}`);
+    const perm = (perms.json.data ?? []).find((p) => p.sessionID === sessionId);
+    if (perm) {
+      const reply = await ctx.req('POST', `/api/session/${sessionId}/permission/${perm.id}/reply`,
+        { body: { decision } });
+      assert.equal(reply.status, 200, reply.text);
+      return perm;
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`nenhuma permissão pendente p/ ${sessionId}`);
+}
+
 test('auth, pairing uso único, info e degradações desenhadas', async (t) => {
   const ctx = await startBridge(t);
 
@@ -411,6 +428,20 @@ test('permissão (confirm) e form (select) com settle-checks', async (t) => {
   const state = await ctx.req('GET', `/api/session/ses_perm/form/${form.id}`);
   assert.equal(state.json.data.state.status, 'answered');
   assert.deepEqual(state.json.data.state.answer, answer);
+  await ctx.waitIdle('ses_perm');
+
+  // cancelForm agenda recheck de goal igual ao replyForm.
+  await ctx.req('POST', '/api/session/ses_perm/prompt', { body: { id: 'msg_form2', text: 'ASK_SELECT', delivery: 'steer' } });
+  await stream.waitFor((e) => e.type === 'form.created'
+    && stream.events.filter((x) => x.type === 'form.created').length >= 2);
+  const forms2 = await ctx.req('GET', `/api/form?location%5Bdirectory%5D=${ctx.cwd}`);
+  assert.equal(forms2.json.data.length, 1, JSON.stringify(forms2.json));
+  const runtime = ctx.bridge.runtime;
+  for (const timer of runtime._goalTimers.get('ses_perm') ?? []) clearTimeout(timer);
+  runtime._goalTimers.delete('ses_perm');
+  const cancelled = await ctx.req('DELETE', `/api/session/ses_perm/form/${forms2.json.data[0].id}`);
+  assert.equal(cancelled.status, 200, cancelled.text);
+  assert.ok(runtime._goalTimers.has('ses_perm'), 'cancelForm agendou recheck de goal');
   await ctx.waitIdle('ses_perm');
   await stream.close();
 });
@@ -1448,4 +1479,495 @@ test('catálogo: Pi que não lista não esconde provedor personalizado; sem prov
     ['token-harbor2/deepseek-v4.1-flash:free']);
   const providers = await ctx.req('GET', `/api/provider?${loc}`);
   assert.deepEqual(providers.json.data, [{ id: 'token-harbor2', name: 'Token Harbor2' }]);
+});
+
+test('goal pi-goal-x: goal/get, tradução pause->goal-pause e SSE goal.changed', async (t) => {
+  const logRoot = await mkdtemp(join(tmpdir(), 'pi-bridge-goal-'));
+  t.after(() => rm(logRoot, { recursive: true, force: true }).catch(() => {}));
+  const logPath = join(logRoot, 'fake.log');
+  const ctx = await startBridge(t, {
+    env: { FAKE_PI_GOAL: '1', FAKE_PI_GOAL_FILE: '', FAKE_PI_LOG: logPath, FAKE_PI_DELAY_MS: '1200' },
+    setup: async (root, cwd) => {
+      // Pool do pi-goal-x no projeto + sessão em disco com foco no goal.
+      const pool = join(cwd, '.pi', 'goals');
+      await mkdir(pool, { recursive: true });
+      const goalFile = join(pool, 'active_goal_20261229100000_goal-1.md');
+      process.env.FAKE_PI_GOAL_FILE = goalFile;
+      const header = {
+        version: 3, id: 'goal-1', objective: 'Terminar a ponte', status: 'active',
+        autoContinue: true, usage: { tokensUsed: 10, activeSeconds: 5 }, sisyphus: false,
+        createdAt: '2026-12-29T10:00:00.000Z', updatedAt: '2026-12-29T10:00:00.000Z',
+      };
+      await writeFile(goalFile,
+        `${JSON.stringify(header, null, 2)}\n\n# Goal Prompt\n\nTerminar a ponte\n\n## Progress\n\n- Status: active\n`);
+      const sessionDir = join(root, 'agent', 'sessions',
+        `--${cwd.replace(/^\//, '').replace(/\//g, '-')}--`);
+      await mkdir(sessionDir, { recursive: true });
+      const lines = [
+        { type: 'session', version: 3, id: 'ses_goal1', timestamp: '2026-12-29T10:00:00.000Z', cwd },
+        {
+          type: 'custom', id: '00000001', parentId: null,
+          timestamp: '2026-12-29T10:00:01.000Z', customType: 'pi-goal-focus',
+          data: { version: 1, focusedGoalId: 'goal-1', reason: 'created' },
+        },
+      ];
+      await writeFile(join(sessionDir, '2026-12-29T10-00-00-000Z_ses_goal1.jsonl'),
+        `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+    },
+  });
+
+  const get = (sessionID) => ctx.req('POST', '/api/rpc/opencode.goal/get', { body: { input: { sessionID } } });
+  assert.deepEqual((await get('ses_goal1')).json,
+    { output: { objective: 'Terminar a ponte', status: 'active' } });
+  assert.deepEqual((await get('ses_desconhecida')).json, {}, 'desconhecida é {} limpo, sem 404');
+  await createSession(ctx, 'ses_sem_goal');
+  assert.deepEqual((await get('ses_sem_goal')).json, {}, 'sessão sem foco não herda goal do pool');
+
+  const stream = ctx.sse();
+  t.after(() => stream.close());
+  // Espera a N-ésima ocorrência (paused acontece 3x: comando, turno ocupado e edição externa).
+  const seen = {};
+  const changed = async (status) => {
+    const key = String(status);
+    seen[key] = (seen[key] ?? 0) + 1;
+    const wanted = seen[key];
+    const matches = () => stream.events.filter(
+      (e) => e.type === 'rpc.opencode.goal.changed'
+        && e.data.sessionID === 'ses_goal1'
+        && (status === null ? e.data.goal === null : e.data.goal?.status === status),
+    );
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const hits = matches();
+      if (hits.length >= wanted) return hits[wanted - 1];
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`SSE goal.changed ${key} #${wanted} não chegou; eventos: ${stream.events.map((e) => e.type).join(',')}`);
+  };
+
+  // Botões do GoalPanel: sendCommand name=goal text=pause (delivery Steer).
+  const pause = await ctx.req('POST', '/api/session/ses_goal1/command',
+    { body: { name: 'goal', text: 'pause', delivery: 'steer' } });
+  assert.equal(pause.status, 204, pause.text);
+  assert.deepEqual((await changed('paused')).data.goal,
+    { objective: 'Terminar a ponte', status: 'paused' });
+  assert.deepEqual((await get('ses_goal1')).json.output.status, 'paused');
+  // Comando de extensão handled não vira bolha user sintética no transcript.
+  const transcript = await ctx.req('GET', '/api/session/ses_goal1/message?order=desc&limit=50');
+  assert.ok(!JSON.stringify(transcript.json.data).includes('/goal-pause'),
+    'sem bolha sintética do /goal-pause');
+
+  const resume = await ctx.req('POST', '/api/session/ses_goal1/command',
+    { body: { name: 'goal', text: 'resume', delivery: 'steer' } });
+  assert.equal(resume.status, 204, resume.text);
+  await changed('active');
+
+  // Pause no meio do turno: comando de extensão via steer o Pi recusa;
+  // a ponte manda via prompt e ele executa na hora, com a sessão ocupada.
+  const slow = await ctx.req('POST', '/api/session/ses_goal1/prompt',
+    { body: { id: 'msg_goal_slow', text: 'SLOW', delivery: 'steer' } });
+  assert.equal(slow.status, 204, slow.text);
+  const pauseBusy = await ctx.req('POST', '/api/session/ses_goal1/command',
+    { body: { name: 'goal', text: 'pause', delivery: 'steer' } });
+  assert.equal(pauseBusy.status, 204, pauseBusy.text);
+  await changed('paused');
+  // Handled com sessão ocupada: item sai da inbox com cancelled.
+  assert.ok(stream.events.some((e) => e.type === 'session.inbox.cancelled'
+    && e.data.sessionID === 'ses_goal1'), 'inbox.cancelled do comando handled');
+  await ctx.waitIdle('ses_goal1', 15000);
+  const resume2 = await ctx.req('POST', '/api/session/ses_goal1/command',
+    { body: { name: 'goal', text: 'resume', delivery: 'steer' } });
+  assert.equal(resume2.status, 204, resume2.text);
+  await changed('active');
+
+  // Arquivo muda por fora (agente pausou no turno): o próximo turn_end/
+  // agent_settled recheca e emite, sem polling e sem comando de goal.
+  const goalFile = process.env.FAKE_PI_GOAL_FILE;
+  const text = await readFile(goalFile, 'utf8');
+  await writeFile(goalFile, text.replace('"status": "active"', '"status": "paused"'));
+  const prompt = await ctx.req('POST', '/api/session/ses_goal1/prompt',
+    { body: { id: 'msg_goal_turn', text: 'oi', delivery: 'steer' } });
+  assert.equal(prompt.status, 204, prompt.text);
+  await changed('paused');
+  await ctx.waitIdle('ses_goal1');
+
+  // Clear pede confirm (ctx.ui.confirm): HTTP só conclui após a resposta
+  // dentro do ack; goal continua até o usuário confirmar.
+  const clearPromise = ctx.req('POST', '/api/session/ses_goal1/command',
+    { body: { name: 'goal', text: 'clear', delivery: 'steer' } });
+  await replyPendingPermission(ctx, 'ses_goal1', 'once');
+  const clear = await clearPromise;
+  assert.equal(clear.status, 204, clear.text);
+  await changed(null);
+  assert.deepEqual((await get('ses_goal1')).json, {}, 'clear arquiva e desfoca: sem goal');
+
+  // O Pi recebeu os comandos reais, nunca o drafting "/goal pause".
+  const log = await readFile(logPath, 'utf8');
+  for (const cmd of ['/goal-pause', '/goal-resume', '/goal-clear']) {
+    assert.ok(log.includes(`"message":"${cmd}"`), `Pi recebeu ${cmd}`);
+  }
+  assert.ok(!log.includes('/goal pause'), '"/goal pause" (drafting) nunca foi enviado');
+});
+
+test('goal sem pi-goal-x: comando goal continua desconhecido e goal/get é {}', async (t) => {
+  const ctx = await startBridge(t);
+  await createSession(ctx, 'ses_sem_pigoal');
+  const res = await ctx.req('POST', '/api/session/ses_sem_pigoal/command',
+    { body: { name: 'goal', text: 'pause', delivery: 'steer' } });
+  assert.equal(res.status, 400, res.text);
+  const goal = await ctx.req('POST', '/api/rpc/opencode.goal/get',
+    { body: { input: { sessionID: 'ses_sem_pigoal' } } });
+  assert.deepEqual(goal.json, {});
+});
+
+// Ponte + pool/sessão com foco, p/ os testes de goal abaixo.
+async function startGoalBridge(t, { status = 'active', sessionId = 'ses_goalx' } = {}) {
+  const logRoot = await mkdtemp(join(tmpdir(), 'pi-bridge-goal-'));
+  t.after(() => rm(logRoot, { recursive: true, force: true }).catch(() => {}));
+  const logPath = join(logRoot, 'fake.log');
+  let goalFile = null;
+  const ctx = await startBridge(t, {
+    env: { FAKE_PI_GOAL: '1', FAKE_PI_GOAL_FILE: '', FAKE_PI_LOG: logPath },
+    setup: async (root, cwd) => {
+      const pool = join(cwd, '.pi', 'goals');
+      await mkdir(pool, { recursive: true });
+      goalFile = join(pool, 'active_goal_20261229100000_goal-1.md');
+      process.env.FAKE_PI_GOAL_FILE = goalFile;
+      const header = {
+        version: 3, id: 'goal-1', objective: 'Terminar a ponte', status,
+        autoContinue: true, usage: { tokensUsed: 10, activeSeconds: 5 }, sisyphus: false,
+        createdAt: '2026-12-29T10:00:00.000Z', updatedAt: '2026-12-29T10:00:00.000Z',
+      };
+      await writeFile(goalFile,
+        `${JSON.stringify(header, null, 2)}\n\n# Goal Prompt\n\nTerminar a ponte\n\n## Progress\n\n- Status: ${status}\n`);
+      const sessionDir = join(root, 'agent', 'sessions',
+        `--${cwd.replace(/^\//, '').replace(/\//g, '-')}--`);
+      await mkdir(sessionDir, { recursive: true });
+      const lines = [
+        { type: 'session', version: 3, id: sessionId, timestamp: '2026-12-29T10:00:00.000Z', cwd },
+        {
+          type: 'custom', id: '00000001', parentId: null,
+          timestamp: '2026-12-29T10:00:01.000Z', customType: 'pi-goal-focus',
+          data: { version: 1, focusedGoalId: 'goal-1', reason: 'created' },
+        },
+      ];
+      await writeFile(join(sessionDir, `2026-12-29T10-00-00-000Z_${sessionId}.jsonl`),
+        `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+    },
+  });
+  const get = () => ctx.req('POST', '/api/rpc/opencode.goal/get',
+    { body: { input: { sessionID: sessionId } } });
+  return { ctx, logPath, goalFile: () => goalFile, get, sessionId };
+}
+
+test('goal complete: clear traduz p/ goal-unfocus e painel destrava (B1)', async (t) => {
+  const { ctx, logPath, goalFile, get } = await startGoalBridge(t,
+    { status: 'complete', sessionId: 'ses_goal_complete' });
+  assert.deepEqual((await get()).json,
+    { output: { objective: 'Terminar a ponte', status: 'complete' } });
+
+  const stream = ctx.sse();
+  t.after(() => stream.close());
+
+  // Baseline: goal/get lendo o estado novo não suprime o goal.changed
+  // dos outros clientes — só checkGoalChanged emite/atualiza baseline.
+  const text = await readFile(goalFile(), 'utf8');
+  await writeFile(goalFile(), text.replace('"status": "complete"', '"status": "paused"'));
+  assert.equal((await get()).json.output.status, 'paused');
+  await ctx.bridge.runtime.checkGoalChanged('ses_goal_complete');
+  const pausedEvent = await stream.waitFor((e) => e.type === 'rpc.opencode.goal.changed'
+    && e.data.sessionID === 'ses_goal_complete' && e.data.goal?.status === 'paused');
+  assert.ok(pausedEvent, 'goal.changed emitido mesmo após goal/get');
+  await writeFile(goalFile(),
+    (await readFile(goalFile(), 'utf8')).replace('"status": "paused"', '"status": "complete"'));
+  assert.equal((await get()).json.output.status, 'complete');
+  await ctx.bridge.runtime.checkGoalChanged('ses_goal_complete');
+  await stream.waitFor((e) => e.type === 'rpc.opencode.goal.changed'
+    && e.data.sessionID === 'ses_goal_complete' && e.data.goal?.status === 'complete');
+
+  // Clear do painel em goal complete: /goal-clear viraria notify sem
+  // foco null (trap); a ponte manda /goal-unfocus e o painel limpa.
+  const clear = await ctx.req('POST', '/api/session/ses_goal_complete/command',
+    { body: { name: 'goal', text: 'clear', delivery: 'steer' } });
+  assert.equal(clear.status, 204, clear.text);
+  await stream.waitFor((e) => e.type === 'rpc.opencode.goal.changed'
+    && e.data.sessionID === 'ses_goal_complete' && e.data.goal === null);
+  assert.deepEqual((await get()).json, {}, 'unfocus appendou foco null: sem goal');
+  assert.ok(existsSync(goalFile()), 'unfocus não apaga o arquivo do pool');
+
+  const log = await readFile(logPath, 'utf8');
+  assert.ok(log.includes('"message":"/goal-unfocus"'), 'Pi recebeu /goal-unfocus');
+  assert.ok(!log.includes('"message":"/goal-clear"'), '/goal-clear não foi enviado p/ complete');
+
+  // Baseline: desconhecida não cacheia, teto de 128 com evict do mais
+  // velho, recheck coalescido por sessão (sem acumular timers).
+  const runtime = ctx.bridge.runtime;
+  await runtime.checkGoalChanged('ses_que_nao_existe');
+  assert.ok(!runtime._goalCache.has('ses_que_nao_existe'));
+  for (let i = 0; i < 140; i += 1) runtime._setGoalBaseline(`ses_fake_${i}`, 'null');
+  assert.equal(runtime._goalCache.size, 128);
+  assert.ok(!runtime._goalCache.has('ses_fake_0'), 'mais velho evictado');
+  assert.ok(runtime._goalCache.has('ses_fake_139'));
+  for (let i = 0; i < 5; i += 1) runtime.scheduleGoalRecheck('ses_goal_complete');
+  assert.equal(runtime._goalTimers.get('ses_goal_complete').size, 2,
+    'reagendar substitui timers em vez de acumular');
+});
+
+test('goal clear com confirm lento: HTTP aceita, background assenta (B2)', async (t) => {
+  const { ctx, goalFile, get } = await startGoalBridge(t,
+    { status: 'active', sessionId: 'ses_goal_confirm' });
+  // Race curto injetável: confirm pendente além dele não é falha falsa.
+  ctx.bridge.runtime.extensionCommandAckMs = 300;
+  const stream = ctx.sse();
+  t.after(() => stream.close());
+  assert.equal((await get()).json.output.status, 'active');
+
+  // Usuário rejeita o confirm: HTTP já aceitou (204), goal fica.
+  const clearRejected = await ctx.req('POST', '/api/session/ses_goal_confirm/command',
+    { body: { name: 'goal', text: 'clear', delivery: 'steer' } });
+  assert.equal(clearRejected.status, 204, clearRejected.text);
+  assert.equal((await get()).json.output.status, 'active', 'confirm pendente: goal intacto');
+  assert.ok(existsSync(goalFile()));
+  await replyPendingPermission(ctx, 'ses_goal_confirm', 'reject');
+  await ctx.waitIdle('ses_goal_confirm');
+  assert.equal((await get()).json.output.status, 'active', 'rejeitado: goal continua');
+  assert.ok(existsSync(goalFile()));
+
+  // Usuário demora além do race e confirma: sem falha falsa, goal some
+  // e o SSE avisa quando o handler conclui em background.
+  const startedAt = Date.now();
+  const clear = await ctx.req('POST', '/api/session/ses_goal_confirm/command',
+    { body: { name: 'goal', text: 'clear', delivery: 'steer' } });
+  assert.equal(clear.status, 204, clear.text);
+  assert.ok(Date.now() - startedAt < 5000, 'HTTP não ficou preso no confirm');
+  assert.equal((await get()).json.output.status, 'active', 'ainda aguardando o usuário');
+  await new Promise((r) => setTimeout(r, 700)); // bem além do ack de 300ms
+  await replyPendingPermission(ctx, 'ses_goal_confirm', 'once');
+  await stream.waitFor((e) => e.type === 'rpc.opencode.goal.changed'
+    && e.data.sessionID === 'ses_goal_confirm' && e.data.goal === null);
+  assert.deepEqual((await get()).json, {}, 'confirmado: sem goal');
+  assert.ok(!existsSync(goalFile()), 'clear confirmado arquiva o arquivo');
+  await ctx.waitIdle('ses_goal_confirm');
+  const transcript = await ctx.req('GET', '/api/session/ses_goal_confirm/message?order=desc&limit=50');
+  const transcriptText = JSON.stringify(transcript.json.data);
+  assert.ok(!transcriptText.includes('/goal-clear'), 'sem bolha sintética do /goal-clear');
+  assert.ok(!transcriptText.includes('Comando falhou'), 'sem erro falso do confirm lento');
+
+  // Comando de extensão digitado (catálogo cacheado) também é handled
+  // sem bolha sintética.
+  const typed = await ctx.req('POST', '/api/session/ses_goal_confirm/prompt',
+    { body: { id: 'msg_fake_ext', text: '/fake-ext oi', delivery: 'steer' } });
+  assert.equal(typed.status, 204, typed.text);
+  await ctx.waitIdle('ses_goal_confirm');
+  const transcript2 = await ctx.req('GET', '/api/session/ses_goal_confirm/message?order=desc&limit=50');
+  assert.ok(!JSON.stringify(transcript2.json.data).includes('/fake-ext'),
+    'sem bolha sintética do comando digitado');
+});
+
+test('comando de extensão: erro rápido 400 sem notice, erro tardio vira notice (B3)', async (t) => {
+  const logRoot = await mkdtemp(join(tmpdir(), 'pi-bridge-ext-err-'));
+  t.after(() => rm(logRoot, { recursive: true, force: true }).catch(() => {}));
+  const logPath = join(logRoot, 'fake.log');
+  const ctx = await startBridge(t, { env: { FAKE_PI_LOG: logPath } });
+  await createSession(ctx, 'ses_ext_err');
+  ctx.bridge.runtime.extensionCommandAckMs = 250;
+  const command = (text) => ctx.req('POST', '/api/session/ses_ext_err/command',
+    { body: { name: 'fake-ext', text, delivery: 'steer' } });
+  const transcriptText = async () => JSON.stringify(
+    (await ctx.req('GET', '/api/session/ses_ext_err/message?order=desc&limit=50')).json.data);
+
+  // Erro dentro do ack: propaga como 400, busy otimista desfeito e
+  // nenhum notice (o HTTP já mostrou o erro).
+  const fast = await command('FAIL_FAST');
+  assert.equal(fast.status, 400, fast.text);
+  assert.match(fast.json.message, /fake-ext explodiu rápido/);
+  const activeAfterFast = await ctx.req('GET', '/api/session/active');
+  assert.equal(activeAfterFast.json.data.ses_ext_err, undefined, 'busy desfeito no erro rápido');
+  assert.ok(!(await transcriptText()).includes('Comando falhou'), 'erro rápido sem notice');
+  assert.ok(!(await transcriptText()).includes('/fake-ext'), 'erro rápido sem bolha sintética');
+
+  // Depois do settle o mesmo comando executa de novo (dedupe é só em voo).
+  const fastRetry = await command('FAIL_FAST');
+  assert.equal(fastRetry.status, 400, fastRetry.text);
+  const logAfterRetry = await readFile(logPath, 'utf8');
+  assert.equal(logAfterRetry.split('"message":"/fake-ext FAIL_FAST"').length - 1, 2,
+    'retry após settle chegou ao Pi');
+
+  // Erro depois do ack: HTTP já aceitou (204, sem falha falsa) e o erro
+  // tardio vira notice honesto uma única vez, com busy assentado.
+  const startedAt = Date.now();
+  const late = await command('FAIL_LATE');
+  assert.equal(late.status, 204, late.text);
+  assert.ok(Date.now() - startedAt < 650, 'HTTP aceitou antes do erro tardio do handler');
+  const activeAfterLate = await ctx.req('GET', '/api/session/active');
+  assert.ok(activeAfterLate.json.data.ses_ext_err, 'handler pendente mantém busy');
+  let noticed = '';
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    noticed = await transcriptText();
+    if (noticed.includes('Comando falhou')) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.ok(noticed.includes('Comando falhou: fake-ext explodiu tarde'),
+    `notice do erro tardio no transcript: ${noticed}`);
+  assert.equal(noticed.split('Comando falhou').length - 1, 1, 'notice uma única vez');
+  await ctx.waitIdle('ses_ext_err');
+
+  // /goal-* digitado sem pi-goal-x (este bridge não tem o pacote) é
+  // turno normal: a marca do regex só suprime a bolha sintética, a
+  // entry user real aparece no transcript.
+  const normal = await ctx.req('POST', '/api/session/ses_ext_err/prompt',
+    { body: { id: 'msg_goal_sem_pkg', text: '/goal-pause', delivery: 'steer' } });
+  assert.equal(normal.status, 204, normal.text);
+  await ctx.waitIdle('ses_ext_err');
+  assert.ok((await transcriptText()).includes('/goal-pause'),
+    'turno normal /goal-pause visível pela entry real');
+});
+
+test('goal clear duplicado em voo: dedupe idempotente, sem bolha com catálogo frio (B3)', async (t) => {
+  const { ctx, logPath, get } = await startGoalBridge(t,
+    { status: 'active', sessionId: 'ses_goal_dedupe' });
+  ctx.bridge.runtime.extensionCommandAckMs = 300;
+  const stream = ctx.sse();
+  t.after(() => stream.close());
+  const clearCount = async () => (await readFile(logPath, 'utf8'))
+    .split('"message":"/goal-clear"').length - 1;
+  const pendingPermissions = async () => {
+    const perms = await ctx.req('GET', `/api/permission/request?location%5Bdirectory%5D=${ctx.cwd}`);
+    return (perms.json.data ?? []).filter((p) => p.sessionID === 'ses_goal_dedupe');
+  };
+
+  // /goal-clear digitado com o catálogo ainda frio (nenhum comando foi
+  // listado): o regex marca o registro e não nasce bolha transitória
+  // enquanto o confirm está aberto.
+  const typedPromise = ctx.req('POST', '/api/session/ses_goal_dedupe/prompt',
+    { body: { id: 'msg_goal_clear_typed', text: '/goal-clear', delivery: 'steer' } });
+  const deadline = Date.now() + 8000;
+  while ((await pendingPermissions()).length === 0) {
+    assert.ok(Date.now() < deadline, 'confirm do clear não abriu');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  const transcript = await ctx.req('GET', '/api/session/ses_goal_dedupe/message?order=desc&limit=50');
+  assert.ok(!JSON.stringify(transcript.json.data).includes('/goal-clear'),
+    'sem bolha transitória do /goal-clear com catálogo frio');
+
+  // Segundo clear (painel, mesmo comando traduzido) com o handler em
+  // voo: aceito idempotente, sem empilhar outro handler/confirm no Pi.
+  const second = await ctx.req('POST', '/api/session/ses_goal_dedupe/command',
+    { body: { name: 'goal', text: 'clear', delivery: 'steer' } });
+  assert.equal(second.status, 204, second.text);
+  assert.equal(await clearCount(), 1, 'só uma chamada /goal-clear ao Pi');
+  assert.equal((await pendingPermissions()).length, 1, 'só um confirm pendente');
+  const typed = await typedPromise;
+  assert.equal(typed.status, 204, typed.text);
+
+  await replyPendingPermission(ctx, 'ses_goal_dedupe', 'once');
+  await stream.waitFor((e) => e.type === 'rpc.opencode.goal.changed'
+    && e.data.sessionID === 'ses_goal_dedupe' && e.data.goal === null);
+  assert.deepEqual((await get()).json, {}, 'clear confirmado: sem goal');
+  await ctx.waitIdle('ses_goal_dedupe');
+
+  // Após o settle, o mesmo comando volta a executar (dedupe só em voo).
+  const third = await ctx.req('POST', '/api/session/ses_goal_dedupe/command',
+    { body: { name: 'goal', text: 'clear', delivery: 'steer' } });
+  assert.equal(third.status, 204, third.text);
+  assert.equal(await clearCount(), 2, 'clear após settle chegou ao Pi de novo');
+  await ctx.waitIdle('ses_goal_dedupe');
+});
+
+test('settle de extensão com prompt na inbox mantém busy e waiters (B3)', async (t) => {
+  const { ctx, goalFile } = await startGoalBridge(t,
+    { status: 'active', sessionId: 'ses_goal_inbox' });
+  ctx.bridge.runtime.extensionCommandAckMs = 300;
+  const stream = ctx.sse();
+  t.after(() => stream.close());
+
+  // Clear pendente no confirm (dono do busy otimista, sem agent_start).
+  const clear = await ctx.req('POST', '/api/session/ses_goal_inbox/command',
+    { body: { name: 'goal', text: 'clear', delivery: 'steer' } });
+  assert.equal(clear.status, 204, clear.text);
+
+  // Prompt admitido atrás do handler: fica na inbox, ainda sem
+  // agent_start (HOLD_QUEUE no fake segura a fila do Pi).
+  const held = await ctx.req('POST', '/api/session/ses_goal_inbox/prompt',
+    { body: { id: 'msg_hold_queue', text: 'HOLD_QUEUE oi', delivery: 'steer' } });
+  assert.equal(held.status, 204, held.text);
+  const inbox = await ctx.req('GET', '/api/session/ses_goal_inbox/inbox');
+  assert.ok(inbox.json.data.some((i) => i.id === 'msg_hold_queue'), 'prompt pendente na inbox');
+
+  const session = await ctx.bridge.runtime.getSession('ses_goal_inbox');
+  let waiterResolved = false;
+  const idlePromise = ctx.bridge.runtime.waitIdle(session, 8000)
+    .then((ok) => { waiterResolved = true; return ok; });
+  await new Promise((r) => setTimeout(r, 50));
+
+  // Confirm respondido: o handler assenta, mas o prompt da inbox ainda
+  // não começou — busy não pode cair nem o waiter resolver (idle
+  // transitório faria o próximo prompt sair como prompt, não steer).
+  await replyPendingPermission(ctx, 'ses_goal_inbox', 'once');
+  await stream.waitFor((e) => e.type === 'rpc.opencode.goal.changed'
+    && e.data.sessionID === 'ses_goal_inbox' && e.data.goal === null);
+  await new Promise((r) => setTimeout(r, 200));
+  const active = await ctx.req('GET', '/api/session/active');
+  assert.ok(active.json.data.ses_goal_inbox, 'busy mantido com prompt na inbox');
+  const inboxAfter = await ctx.req('GET', '/api/session/ses_goal_inbox/inbox');
+  assert.ok(inboxAfter.json.data.some((i) => i.id === 'msg_hold_queue'),
+    'prompt continua na inbox após o settle');
+  assert.equal(waiterResolved, false, 'waiter não resolveu no settle da extensão');
+
+  // Solta a fila: o prompt roda, agent_settled derruba o busy e o
+  // waiter resolve de verdade.
+  const release = await ctx.req('POST', '/api/session/ses_goal_inbox/command',
+    { body: { name: 'fake-ext', text: 'RELEASE_QUEUE', delivery: 'steer' } });
+  assert.equal(release.status, 204, release.text);
+  assert.equal(await idlePromise, true, 'waiter resolveu no idle real');
+  await ctx.waitIdle('ses_goal_inbox');
+  const inboxFinal = await ctx.req('GET', '/api/session/ses_goal_inbox/inbox');
+  assert.deepEqual(inboxFinal.json.data, [], 'inbox vazia após o turno');
+
+  // Fase 2: bloqueante cancelado sem rodar — o busy transferido p/ a
+  // inbox não pode ficar preso; cancelar o último item assenta
+  // busy/waiters. (Recria o arquivo do goal p/ o clear pedir confirm
+  // de novo; o foco continua null, o handler do fake lê o arquivo.)
+  await writeFile(goalFile(),
+    `${JSON.stringify({ version: 3, id: 'goal-1', objective: 'Terminar a ponte', status: 'active' }, null, 2)}\n\n# Goal Prompt\n\nTerminar a ponte\n\n## Progress\n\n- Status: active\n`);
+  const clear2 = await ctx.req('POST', '/api/session/ses_goal_inbox/command',
+    { body: { name: 'goal', text: 'clear', delivery: 'steer' } });
+  assert.equal(clear2.status, 204, clear2.text);
+  const held2 = await ctx.req('POST', '/api/session/ses_goal_inbox/prompt',
+    { body: { id: 'msg_hold_queue2', text: 'HOLD_QUEUE de novo', delivery: 'steer' } });
+  assert.equal(held2.status, 204, held2.text);
+  let waiter2Resolved = false;
+  const idle2Promise = ctx.bridge.runtime.waitIdle(session, 8000)
+    .then((ok) => { waiter2Resolved = true; return ok; });
+  await replyPendingPermission(ctx, 'ses_goal_inbox', 'once');
+  await new Promise((r) => setTimeout(r, 300));
+  const active2 = await ctx.req('GET', '/api/session/active');
+  assert.ok(active2.json.data.ses_goal_inbox, 'busy transferido p/ a inbox na fase 2');
+  assert.equal(waiter2Resolved, false, 'waiter da fase 2 ainda pendente');
+  const cancel = await ctx.req('DELETE', '/api/session/ses_goal_inbox/inbox/msg_hold_queue2');
+  assert.equal(cancel.status, 204, cancel.text);
+  assert.equal(await idle2Promise, true, 'cancelar o bloqueante assentou busy/waiters');
+  await ctx.waitIdle('ses_goal_inbox');
+
+  // Fase 3: interrupt sem resume descarta a inbox com busy transferido —
+  // nada executando p/ agent_settled salvar; busy/waiters assentam aqui.
+  await writeFile(goalFile(),
+    `${JSON.stringify({ version: 3, id: 'goal-1', objective: 'Terminar a ponte', status: 'active' }, null, 2)}\n\n# Goal Prompt\n\nTerminar a ponte\n\n## Progress\n\n- Status: active\n`);
+  const clear3 = await ctx.req('POST', '/api/session/ses_goal_inbox/command',
+    { body: { name: 'goal', text: 'clear', delivery: 'steer' } });
+  assert.equal(clear3.status, 204, clear3.text);
+  const held3 = await ctx.req('POST', '/api/session/ses_goal_inbox/prompt',
+    { body: { id: 'msg_hold_queue3', text: 'HOLD_QUEUE outra vez', delivery: 'steer' } });
+  assert.equal(held3.status, 204, held3.text);
+  const idle3Promise = ctx.bridge.runtime.waitIdle(session, 8000);
+  await replyPendingPermission(ctx, 'ses_goal_inbox', 'once');
+  await new Promise((r) => setTimeout(r, 300));
+  const active3 = await ctx.req('GET', '/api/session/active');
+  assert.ok(active3.json.data.ses_goal_inbox, 'busy transferido p/ a inbox na fase 3');
+  const interrupt = await ctx.req('POST', '/api/session/ses_goal_inbox/interrupt?resume=false');
+  assert.deepEqual(interrupt.json, { interrupted: true });
+  assert.equal(await idle3Promise, true, 'interrupt sem resume assentou busy/waiters');
+  const activeFinal = await ctx.req('GET', '/api/session/active');
+  assert.equal(activeFinal.json.data.ses_goal_inbox, undefined, 'sessão idle após interrupt');
 });

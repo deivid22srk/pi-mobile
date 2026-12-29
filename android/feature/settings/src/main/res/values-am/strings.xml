@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">%1$s በ%2$s ላይ በአካባቢ ተለዋዋጮች ተዋቅሯል። ከዚህ %3$s የሚገናኝ ነገር የለም።</string>
     <string name="settings_connections_key_description">የ%1$s ሞዴሎችን በOpenCode ውስጥ ለመጠቀም የ%1$s API ቁልፍዎን ያስገቡ።</string>
     <string name="settings_connections_key_label">የ%1$s API ቁልፍ</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">ቀጥል</string>
     <string name="settings_connections_skip">ዝለል</string>
     <string name="settings_connections_cancel">ሰርዝ</string>

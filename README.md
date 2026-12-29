@@ -22,7 +22,11 @@ phone (Pi Mobile)  ⇄  pi-mobile-bridge (your machine)  ⇄  pi --mode rpc
 1. Install Pi on your computer and log in to a provider there:
    `npm install -g @earendil-works/pi-coding-agent`, then `pi` and `/login`.
    (Or skip `/login`: after pairing, add a custom provider with base URL,
-   API key, and model IDs in the app under Settings › Connections. Pi
+   API key, and model IDs in the app under Settings › Connections. You can
+   add several API keys for the same provider: the bridge keeps them
+   (0600, never shown again) and fails over automatically — if a key hits a
+   rate limit or fails before answering, the next key takes over mid-turn
+   without stopping. Pi
    packages — subagents, web access, and more from pi.dev/packages — install
    from Settings › Packages, with an explicit confirmation, since a package
    runs third-party code on the bridge host.)

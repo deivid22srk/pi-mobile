@@ -137,6 +137,14 @@ do Pi, incluindo bash). Trate o token como senha de shell:
 - **Provedor personalizado pelo app** (Configurações › Conexões): nome, URL
   base, API key, modelos e tipo de API gravados em `models.json`; remover e
   renomear pelo app também. Reconectar o mesmo nome atualiza o provedor.
+  Dá para adicionar **várias API keys** (máx. 10) ao mesmo provedor: com 2+,
+  as chaves reais ficam só na ponte (`<state-dir>/provider-keys.json`, `0600`,
+  nunca devolvidas ao app) e o `models.json` aponta para um proxy loopback da
+  ponte com token dummy. Se uma chave der rate limit (429), 401/402/403, 5xx
+  ou erro de conexão antes de responder, a próxima assume automaticamente no
+  mesmo turno, com cooldown da que caiu (respeita `Retry-After`). Depois que
+  a resposta começa a streamar não há troca no meio. Com 1 chave o provedor
+  continua direto no `models.json` (funciona até no Pi CLI sem a ponte).
 - **Packages do Pi pelo app** (Configurações › Packages): lista os instalados,
   busca na galeria (npm, keyword `pi-package`, a mesma de pi.dev/packages),
   instala e remove rodando `pi install`/`pi remove` no host. Instalar pede

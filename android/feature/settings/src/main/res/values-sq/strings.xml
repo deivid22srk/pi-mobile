@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">%1$s është konfiguruar me variabla mjedisi në %2$s. Nuk ka asgjë për të lidhur nga ky %3$s.</string>
     <string name="settings_connections_key_description">Vendos tastin API të %1$s për të përdorur modelet e %1$s në OpenCode.</string>
     <string name="settings_connections_key_label">Tasti API i %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Vazhdoni</string>
     <string name="settings_connections_skip">Kapërce</string>
     <string name="settings_connections_cancel">Anulo</string>

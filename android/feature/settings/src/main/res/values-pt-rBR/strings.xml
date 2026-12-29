@@ -135,6 +135,11 @@
     <string name="settings_connections_environment_only">%1$s está configurado com variáveis de ambiente em %2$s. Não há nada para conectar deste %3$s.</string>
     <string name="settings_connections_key_description">Digite sua chave de API de %1$s para usar modelos de %1$s no Pi.</string>
     <string name="settings_connections_key_label">Chave de API de %1$s</string>
+    <string name="settings_connections_keys_description">Adicione uma ou mais chaves de API. Com várias chaves, se uma bater no limite ou falhar, a próxima assume automaticamente sem parar.</string>
+    <string name="settings_connections_key_number">Chave de API %1$d</string>
+    <string name="settings_connections_add_key">Adicionar outra chave</string>
+    <string name="settings_connections_remove_key">Remover chave %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d chaves de API · failover automático</string>
     <string name="settings_connections_continue">Continuar</string>
     <string name="settings_connections_skip">Pular</string>
     <string name="settings_connections_cancel">Cancelar</string>

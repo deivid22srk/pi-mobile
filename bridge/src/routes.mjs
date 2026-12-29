@@ -178,6 +178,15 @@ export function createHandler(runtime) {
         try { return decodeURIComponent(s); } catch { return s; }
       });
 
+      // Proxy de failover de chaves: auth própria (loopback + token do
+      // provedor, em provider-proxy.mjs), fora do auth do app.
+      if (segments[0] === 'proxy' && segments[1]) {
+        await runtime.providerProxy.handle(
+          req, res, segments[1], segments.slice(2).join('/'), url,
+        );
+        return;
+      }
+
       // Pareamento: único endpoint sem auth (código de uso único).
       if (method === 'GET' && segments[0] === 'auth' && segments[1] === 'connect' && segments[2]) {
         const ok = runtime.credentials.redeemPairingCode(segments[2]);
@@ -338,8 +347,13 @@ export function createHandler(runtime) {
         throw new HttpError(404, 'NotFoundError', 'MCP is managed in Pi on the host');
       }
       if (route === 'POST /api/rpc/opencode.goal/get') {
-        await readJson(req).catch(() => ({}));
-        sendJson(res, 200, {}); // degradação exata do contrato: sem goal
+        const body = await readJson(req).catch(() => ({}));
+        const sessionID = isPlainObject(body.input) ? body.input.sessionID : null;
+        const goal = typeof sessionID === 'string'
+          ? await runtime.goalForSession(sessionID).catch(() => null)
+          : null;
+        // Sem goal (ou sessão desconhecida): {} exato do contrato.
+        sendJson(res, 200, goal ? { output: goal } : {});
         return;
       }
 

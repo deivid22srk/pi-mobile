@@ -442,6 +442,7 @@ internal fun IntegrationPayload.accounts(): List<OpenCodeAccount> = connections.
                 credentialID = connection.id,
                 problem = connection.status?.let { it.message ?: "" },
                 identity = connection.experimental?.identity,
+                keyCount = connection.experimental?.keyCount,
             )
         }
         "env" -> OpenCodeAccount(id, name, connection.name ?: "", OpenCodeAccount.Method.Environment)

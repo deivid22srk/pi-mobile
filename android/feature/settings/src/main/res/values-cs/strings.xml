@@ -138,6 +138,11 @@
     <string name="settings_connections_environment_only">%1$s používá proměnné prostředí na %2$s. Přes tento %3$s není třeba nic připojovat.</string>
     <string name="settings_connections_key_description">Zadejte svůj API klíč %1$s, abyste mohli v OpenCode používat modely %1$s.</string>
     <string name="settings_connections_key_label">API klíč %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Pokračujte</string>
     <string name="settings_connections_skip">Přeskočit</string>
     <string name="settings_connections_cancel">Zrušit</string>

@@ -129,6 +129,11 @@
     <string name="settings_connections_environment_only">%1$s được thiết lập bằng biến môi trường trên %2$s. Không cần kết nối từ %3$s này.</string>
     <string name="settings_connections_key_description">Nhập khóa API %1$s của bạn để dùng mô hình %1$s trong OpenCode.</string>
     <string name="settings_connections_key_label">Khóa API %1$s</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Tiếp tục</string>
     <string name="settings_connections_skip">Bỏ qua</string>
     <string name="settings_connections_cancel">Hủy</string>

@@ -28,7 +28,9 @@ import {
   subagentTitle,
   withDnsHint,
 } from './projection.mjs';
+import { resolveGoalForSession, translateGoalCommand } from './goal.mjs';
 import { CUSTOM_PROVIDER_INTEGRATION_ID, CustomProviderStore } from './custom-providers.mjs';
+import { ProviderKeyStore, ProviderProxy } from './provider-proxy.mjs';
 import { PiPackageStore } from './pi-packages.mjs';
 import { HttpError, isPlainObject, nowMs, randomId, sha256Hex, truncate } from './util.mjs';
 
@@ -38,6 +40,17 @@ const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ma
 // provedor) força a próxima leitura a esperar o catálogo fresco.
 const CATALOG_TTL_MS = 5 * 60_000;
 const MAX_ADMITTED_PER_SESSION = 200;
+const MAX_GOAL_CACHE_SESSIONS = 128;
+// Comando de extensão pode esperar ctx.ui.confirm do usuário (clear do
+// goal): o HTTP não pode ficar preso nisso. Race curto: respondeu =
+// propaga (erro rápido inclusive); pendente além disto = aceito, o
+// handler segue em background e assenta inbox/goal ao concluir.
+const EXTENSION_COMMAND_ACK_MS = 10_000;
+// Teto do comando no Pi p/ extensão: alinhado ao teto da permissão
+// (30 min em onExtensionUi) + folga, senão o timeout do RPC mataria a
+// espera de um confirm lento e o settle em background viraria erro falso.
+const EXTENSION_COMMAND_TIMEOUT_MS = 31 * 60_000;
+const GOAL_COMMAND_RE = /^\/goal-(pause|resume|clear|unfocus)(\s|$)/;
 
 function validChildIndex(result, arrayIndex) {
   const declared = Number.isInteger(result?.index) ? result.index
@@ -82,7 +95,12 @@ export class BridgeRuntime {
     this.forms = new Map();
     this.shells = new Map();
     this.catalogCache = new Map(); // cwd -> {at, models, commands, state}
-    this.customProviders = new CustomProviderStore(config.agentDir);
+    this.providerKeys = new ProviderKeyStore(config.stateDir);
+    this.providerProxy = new ProviderProxy({ keyStore: this.providerKeys, log });
+    this.customProviders = new CustomProviderStore(config.agentDir, {
+      keyStore: this.providerKeys,
+      proxyPort: () => this.config.port,
+    });
     this.piPackages = new PiPackageStore(config);
     this.state = {
       archived: {}, viewed: {}, revert: {}, agent: {}, titles: {},
@@ -100,12 +118,25 @@ export class BridgeRuntime {
     this.lastScanAt = 0;
     this._childFileCache = new Map(); // sessionFile -> {mtimeMs,size,record}
     this._subagentEmitAt = new Map(); // childId -> {at,status,timer}
+    this._goalCache = new Map(); // sessionId -> JSON do baseline SSE ('null' = sem goal); teto 128
+    this._goalFileCache = new Map(); // sessionFile -> {mtimeMs,size,entries} p/ leitura do foco
+    this._goalTimers = new Map(); // sessionId -> Set<timer> (recheck coalescido por sessão)
+    // Injetável p/ teste (race curto do comando de extensão).
+    this.extensionCommandAckMs = config.extensionCommandAckMs ?? EXTENSION_COMMAND_ACK_MS;
+    this._goalChecking = new Set(); // sessões com checagem em andamento
+    this._goalRecheckPending = new Set(); // checagem pedida durante outra (reroda no fim)
+    // Comando de extensão em voo: chave (sessão+texto+imagens) -> id.
+    // Segundo envio igual enquanto o handler está pendente (confirm
+    // aberto) é aceito idempotente sem empilhar outro handler no Pi;
+    // a entrada sai no settle, então repetir depois executa de novo.
+    this._pendingExtensionCommands = new Map();
   }
 
   // ---------- ciclo de vida ----------
 
   async init() {
     await mkdir(this.config.stateDir, { recursive: true, mode: 0o700 });
+    await this.customProviders.reconcileProxyPort().catch((err) => this.log('proxy-port-reconcile-failed', { error: String(err?.message ?? err).slice(0, 200) }));
     await mkdir(this.config.tmpDir, { recursive: true });
     await mkdir(join(this.config.tmpDir, 'uploads'), { recursive: true });
     try {
@@ -200,6 +231,10 @@ export class BridgeRuntime {
   async close() {
     if (this._saveTimer) clearTimeout(this._saveTimer);
     if (this._reaper) clearInterval(this._reaper);
+    for (const timers of this._goalTimers.values()) {
+      for (const timer of timers) clearTimeout(timer);
+    }
+    this._goalTimers.clear();
     await this.saveState().catch(() => {});
     const procs = [...this.active.values()];
     this.active.clear();
@@ -475,6 +510,125 @@ export class BridgeRuntime {
     return s;
   }
 
+  // ---------- goal (pi-goal-x) ----------
+
+  // Entries da branch ativa p/ ler o foco do goal. O scan tem throttle e
+  // pode estar atrás do arquivo (entry de foco recém-appendada): stat
+  // direto e, se mudou, relê só este arquivo (cache por mtime+tamanho).
+  async _goalEntries(session) {
+    if (!session.file) return session.record ? activeEntries(session.record) : [];
+    try {
+      const st = await stat(session.file);
+      if (!st.isFile() || st.size > MAX_SESSION_FILE_BYTES) return [];
+      // Arquivo gigante mudando a cada turno: reler/parsear tudo no
+      // turn_end custa mais que o atraso do scan (<=1,5s) p/ ver o foco.
+      if (st.size > 16 * 1024 * 1024 && session.record) {
+        return activeEntries(session.record);
+      }
+      if (session.record?.file === session.file
+        && session.record.mtimeMs === st.mtimeMs
+        && session.record.fileSize === st.size) {
+        return activeEntries(session.record);
+      }
+      const hit = this._goalFileCache.get(session.file);
+      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.entries;
+      const record = parseSessionText(await readFile(session.file, 'utf8'), session.file, st.mtimeMs);
+      const entries = record ? activeEntries(record) : [];
+      if (this._goalFileCache.size > 32) this._goalFileCache.clear();
+      this._goalFileCache.set(session.file, { mtimeMs: st.mtimeMs, size: st.size, entries });
+      return entries;
+    } catch {
+      return session.record ? activeEntries(session.record) : [];
+    }
+  }
+
+  async _resolveGoal(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    await this.refreshSessions().catch(() => {});
+    const session = this.sessions.get(sessionId);
+    // Desconhecida/virtual: sem goal (o painel trata {} limpo, sem 404).
+    if (!session || session.kind === 'virtual') return null;
+    const entries = await this._goalEntries(session);
+    return resolveGoalForSession({ entries, cwd: session.cwd }).catch(() => null);
+  }
+
+  /**
+   * Goal wire da sessão ou null. Só lê: quem atualiza o baseline do SSE
+   * é checkGoalChanged. Se o goal/get gravasse o baseline, um cliente
+   * lendo o goal novo suprimiria o goal.changed dos outros clientes.
+   */
+  async goalForSession(sessionId) {
+    return this._resolveGoal(sessionId).catch(() => null);
+  }
+
+  _setGoalBaseline(sessionId, json) {
+    this._goalCache.delete(sessionId); // reinsere no fim: evict é do mais velho
+    this._goalCache.set(sessionId, json);
+    while (this._goalCache.size > MAX_GOAL_CACHE_SESSIONS) {
+      this._goalCache.delete(this._goalCache.keys().next().value);
+    }
+  }
+
+  /** Recheca e emite rpc.opencode.goal.changed só se mudou. */
+  async checkGoalChanged(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return;
+    if (this._goalChecking.has(sessionId)) {
+      this._goalRecheckPending.add(sessionId);
+      return;
+    }
+    this._goalChecking.add(sessionId);
+    try {
+      do {
+        this._goalRecheckPending.delete(sessionId);
+        const goal = await this._resolveGoal(sessionId).catch(() => null);
+        const session = this.sessions.get(sessionId);
+        if (!session || session.kind === 'virtual') {
+          // Desconhecida/virtual nunca entra no baseline. Se já tinha
+          // baseline (sessão sumiu), avisa o null uma vez e evicta.
+          if (this._goalCache.has(sessionId) && this._goalCache.get(sessionId) !== 'null') {
+            this.emit('rpc.opencode.goal.changed', { sessionID: sessionId, goal: null });
+          }
+          this._goalCache.delete(sessionId);
+          continue;
+        }
+        const json = JSON.stringify(goal);
+        if ((this._goalCache.get(sessionId) ?? 'null') !== json) {
+          this._setGoalBaseline(sessionId, json);
+          this.emit('rpc.opencode.goal.changed', { sessionID: sessionId, goal });
+        } else if (!this._goalCache.has(sessionId)) {
+          // Baseline inicial sem evento (sem goal e nunca visto).
+          this._setGoalBaseline(sessionId, json);
+        }
+      } while (this._goalRecheckPending.has(sessionId));
+    } finally {
+      this._goalChecking.delete(sessionId);
+      this._goalRecheckPending.delete(sessionId);
+    }
+  }
+
+  // Comando de goal é assíncrono no Pi (confirm do clear, escrita do
+  // arquivo): recheca em 1s e 3s em vez de polling contínuo. Coalescido
+  // por sessão: reagendar substitui os timers pendentes (o recheck mais
+  // recente cobre os anteriores) em vez de acumular timer por chamada.
+  scheduleGoalRecheck(sessionId, delays = [1000, 3000]) {
+    if (typeof sessionId !== 'string' || !sessionId) return;
+    const previous = this._goalTimers.get(sessionId);
+    if (previous) for (const timer of previous) clearTimeout(timer);
+    const timers = new Set();
+    for (const delay of delays) {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (!timers.size && this._goalTimers.get(sessionId) === timers) {
+          this._goalTimers.delete(sessionId);
+        }
+        this.checkGoalChanged(sessionId).catch(() => {});
+      }, delay);
+      timer.unref?.();
+      timers.add(timer);
+    }
+    this._goalTimers.set(sessionId, timers);
+  }
+
   activeMap() {
     const out = {};
     for (const [id, a] of this.active) if (a.busy) out[id] = { type: 'busy' };
@@ -627,6 +781,9 @@ export class BridgeRuntime {
     });
     const active = {
       sessionId: session.id, proc, busy: false, busySince: null, idleMs: null, executionStarted: false,
+      // Dono do busy otimista (admissão que saiu do idle) e busy já
+      // transferido p/ prompt pendente na inbox: ver _maybeReleaseBusy.
+      optimisticOwnerId: null, busyHeldByInbox: false,
       inbox: [], current: null, toolCalls: new Map(), lastStopReason: null,
       // Mensagens assistant/toolResult já anunciadas via SSE neste processo,
       // p/ o transcript REST nunca ficar atrás do ao vivo (scan do arquivo
@@ -710,6 +867,35 @@ export class BridgeRuntime {
     for (const resolve of waiters) resolve();
   }
 
+  // Derruba o busy otimista (pré-agent_start) só quando nada mais pode
+  // iniciar execução: prompt pendente na inbox ainda sem agent_start
+  // segura busy e waiters (idle transitório faria o próximo prompt
+  // sair como prompt em vez de steer/follow_up e o wait resolver
+  // cedo). Nesse caso o dono transfere p/ a inbox (busyHeldByInbox):
+  // quando o último item bloqueante assenta/cancela sem agent_start
+  // (blockerRemoved), o busy cai aqui; se o prompt roda, agent_start/
+  // agent_settled assumem. Dono diferente do que assenta = outra
+  // admissão ainda pode iniciar, não mexe.
+  _maybeReleaseBusy(active, { ownerId = null, blockerRemoved = false } = {}) {
+    if (!active.busy || active.executionStarted) return false;
+    if (active.inbox.some((i) => i.type === 'user')) {
+      if (ownerId && active.optimisticOwnerId === ownerId) {
+        active.optimisticOwnerId = null;
+        active.busyHeldByInbox = true;
+      }
+      return false;
+    }
+    const isOwner = Boolean(ownerId) && active.optimisticOwnerId === ownerId;
+    const transferred = blockerRemoved && active.busyHeldByInbox && !active.optimisticOwnerId;
+    if (!isOwner && !transferred) return false;
+    active.optimisticOwnerId = null;
+    active.busyHeldByInbox = false;
+    active.busy = false;
+    active.idleMs = nowMs();
+    this.resolveWaiters(active);
+    return true;
+  }
+
   // ---------- IDs de mensagem determinísticos ----------
 
   // ID por (sessão, papel, índice entre mensagens daquele papel na branch
@@ -759,6 +945,9 @@ export class BridgeRuntime {
   matchAdmitted(session, meta) {
     const admitted = Object.entries(this.admittedFor(session.id))
       .map(([id, rec]) => ({ id, ...rec }))
+      // Comando de extensão já handled nunca vira entry user no Pi:
+      // fora do matching p/ não roubar uma entry real de mesmo texto.
+      .filter((rec) => !rec.handledExtension)
       .sort((a, b) => a.at - b.at);
     const byMetaIndex = new Map();
     const used = new Set();
@@ -903,6 +1092,10 @@ export class BridgeRuntime {
     const inInbox = new Set((active?.inbox ?? []).map((i) => i.id));
     for (const rec of unmatched) {
       if (inInbox.has(rec.id)) continue; // aparece na inbox, não duplicar
+      // Comando de extensão (catálogo confirmou a fonte) não é mensagem
+      // do usuário: nem pendente (confirm aberto) nem handled vira
+      // bolha sintética. O registro fica p/ idempotência do id.
+      if (rec.extensionCommand) continue;
       messages.push({
         id: rec.id, type: 'user', text: rec.text,
         ...(rec.metadata ? { metadata: rec.metadata } : {}),
@@ -1298,10 +1491,30 @@ export class BridgeRuntime {
     if (admitted[id]) return { id, duplicate: true };
     const delivery = body.delivery === 'queue' ? 'queue' : 'steer';
     const { piText, images, readFiles } = await this.preparePrompt(session, body);
+    // Comando de extensão só executa via prompt (steer/follow_up o Pi
+    // recusa); via prompt ele roda na hora mesmo em streaming — é o que
+    // faz o pause do GoalPanel funcionar no meio do turno. Se não for
+    // consumido, streamingBehavior enfileira como steer/followUp normal.
+    // body.extensionCommand vem do catálogo (sendCommand); o regex cobre
+    // /goal-* digitado. O registro é marcado nos dois casos (transcript
+    // pula a bolha sintética): com o catálogo frio, /goal-* digitado
+    // não pode virar bolha transitória enquanto o confirm está aberto.
+    // Se sem pi-goal-x ele virar turno normal, a entry user real casa
+    // no matching e a bolha aparece dela — a marca só suprime a
+    // sintética. Digitado de outra extensão entra pelo catálogo
+    // cacheado (o app já buscou os comandos p/ autocomplete).
+    const typedName = /^\/([\w-]+)/.exec(String(body.text ?? '').trim())?.[1];
+    const catalogExtension = body.extensionCommand === true
+      || (typedName !== undefined
+        && (this.catalogCache.get(session.cwd)?.commands ?? [])
+          .some((c) => c.name === typedName && c.source === 'extension'));
+    const goalCommand = GOAL_COMMAND_RE.test(String(body.text ?? '').trim());
+    const extensionCommand = catalogExtension || goalCommand;
     const record = {
       id, text: String(body.text ?? ''), piText, delivery, at: nowMs(),
       metadata: isPlainObject(body.metadata) ? body.metadata : undefined,
       readFiles: readFiles.length ? readFiles : undefined,
+      ...(extensionCommand ? { extensionCommand: true } : {}),
     };
     this.state.admitted[session.id] = admitted;
     admitted[id] = record;
@@ -1311,7 +1524,9 @@ export class BridgeRuntime {
     }
     this.saveStateSoon();
     session.updatedMs = nowMs();
-    if (!session.firstUserText && record.text) session.firstUserText = record.text;
+    if (!extensionCommand && !session.firstUserText && record.text) {
+      session.firstUserText = record.text;
+    }
 
     // Agente trocado durante turno anterior: respawna para aplicar o
     // system prompt novo antes deste prompt (nunca no meio de um turno).
@@ -1329,6 +1544,27 @@ export class BridgeRuntime {
       this.saveStateSoon();
       if (err instanceof HttpError) throw err;
       throw new HttpError(400, 'CommandExecutionError', `Pi failed to start: ${err?.code ?? err?.name ?? 'error'}`);
+    }
+    // Dedupe de comando de extensão em voo (double-clear do painel,
+    // toque repetido): mesmo texto traduzido na mesma sessão enquanto
+    // o handler anterior está pendente não empilha outro handler/
+    // confirm no Pi — aceito idempotente apontando p/ a execução em
+    // voo, sem registro/inbox novos. Check+claim neste trecho síncrono
+    // (sem await até o proc.command) fecha a corrida de dois envios
+    // simultâneos; a entrada sai no settle do comando (abaixo).
+    let extensionKey = null;
+    if (extensionCommand) {
+      extensionKey = JSON.stringify([
+        session.id, piText.trim(),
+        images.length ? shortHash(JSON.stringify(images)) : '',
+      ]);
+      const pendingId = this._pendingExtensionCommands.get(extensionKey);
+      if (pendingId !== undefined) {
+        delete admitted[id];
+        this.saveStateSoon();
+        return { id: pendingId, duplicate: true };
+      }
+      this._pendingExtensionCommands.set(extensionKey, id);
     }
     const wasBusy = active.busy;
     if (wasBusy) {
@@ -1349,38 +1585,131 @@ export class BridgeRuntime {
       active.busy = true;
       active.busySince = nowMs();
       active.executionStarted = false;
+      active.optimisticOwnerId = id;
+      active.busyHeldByInbox = false;
       active.lastStopReason = null;
     }
-    try {
-      const command = wasBusy ? (delivery === 'queue' ? 'follow_up' : 'steer') : 'prompt';
-      const data = await active.proc.command(command, {
-        message: piText,
-        ...(images.length ? { images } : {}),
-        ...(command === 'prompt' && wasBusy ? { streamingBehavior: delivery === 'queue' ? 'followUp' : 'steer' } : {}),
-      }, { timeoutMs: 30_000 });
-      if (data?.disposition === 'handled') {
-        // Comando de extensão consumiu: não vira mensagem user no Pi nem
-        // gera agent_start/agent_settled; desfaz o busy otimista.
-        active.inbox = active.inbox.filter((i) => i.id !== id);
-        if (!wasBusy && !active.executionStarted) {
-          active.busy = false;
-          active.idleMs = nowMs();
-          this.resolveWaiters(active);
-        }
+    // Goal pode ter mudado com este prompt (comando de extensão consumido
+    // na hora, ex. /goal-pause digitado ou traduzido do painel): recheca
+    // já e, p/ comandos de goal, de novo em 1s/3s (confirm/escrita async).
+    const recheckGoal = () => {
+      this.checkGoalChanged(session.id).catch(() => {});
+      if (goalCommand) this.scheduleGoalRecheck(session.id);
+    };
+    const settleHandled = () => {
+      // Comando de extensão consumiu: não vira mensagem user no Pi nem
+      // gera agent_start/agent_settled; desfaz o busy otimista. O
+      // registro fica (idempotência do id), marcado p/ o transcript
+      // nunca sintetizar a bolha do comando.
+      if (admitted[id] === record) {
+        record.handledExtension = true;
+        this.saveStateSoon();
       }
-    } catch (err) {
-      if (!wasBusy && !active.executionStarted) {
-        active.busy = false;
-        active.idleMs = nowMs();
-        this.resolveWaiters(active);
+      const wasInInbox = active.inbox.some((i) => i.id === id);
+      active.inbox = active.inbox.filter((i) => i.id !== id);
+      if (wasInInbox) {
+        this.emit('session.inbox.cancelled', { sessionID: session.id, inboxID: id });
       }
+      // Prompt pendente na inbox sem agent_start segura busy/waiters.
+      this._maybeReleaseBusy(active, {
+        ownerId: wasBusy ? null : id, blockerRemoved: wasBusy,
+      });
+    };
+    const settleRejected = (err, { late = false } = {}) => {
       // Se o Pi recusou (ex.: sem modelo), não fingir admissão: o app
-      // mostra o erro e o read-back não encontra o prompt.
+      // mostra o erro e o read-back não encontra o prompt. Erro tardio
+      // (HTTP já aceitou) não tem quem mostrar: vira notice honesto.
+      const wasInInbox = active.inbox.some((i) => i.id === id);
       delete admitted[id];
       active.inbox = active.inbox.filter((i) => i.id !== id);
       this.saveStateSoon();
-      throw new HttpError(400, 'CommandExecutionError', `Pi rejected the prompt: ${err?.piError ?? err?.message ?? err}`);
+      this._maybeReleaseBusy(active, {
+        ownerId: wasBusy ? null : id, blockerRemoved: wasBusy,
+      });
+      if (late) {
+        if (wasInInbox) {
+          this.emit('session.inbox.cancelled', { sessionID: session.id, inboxID: id });
+        }
+        this.addNotice(session.id,
+          `Comando falhou: ${err?.piError ?? err?.message ?? err}`, 'command');
+      }
+    };
+    const command = wasBusy && !extensionCommand
+      ? (delivery === 'queue' ? 'follow_up' : 'steer')
+      : 'prompt';
+    let commandPromise;
+    try {
+      commandPromise = active.proc.command(command, {
+        message: piText,
+        ...(images.length ? { images } : {}),
+        ...(command === 'prompt' && wasBusy ? { streamingBehavior: delivery === 'queue' ? 'followUp' : 'steer' } : {}),
+      }, { timeoutMs: extensionCommand ? EXTENSION_COMMAND_TIMEOUT_MS : 30_000 });
+    } catch (err) {
+      if (extensionKey && this._pendingExtensionCommands.get(extensionKey) === id) {
+        this._pendingExtensionCommands.delete(extensionKey);
+      }
+      throw err;
     }
+    if (extensionKey) {
+      // Dedupe só enquanto pendente: settle (handled, erro ou morte do
+      // processo) libera p/ o próximo envio igual executar de novo.
+      const releaseExtensionKey = () => {
+        if (this._pendingExtensionCommands.get(extensionKey) === id) {
+          this._pendingExtensionCommands.delete(extensionKey);
+        }
+      };
+      commandPromise.then(releaseExtensionKey, releaseExtensionKey);
+    }
+    if (!extensionCommand) {
+      try {
+        const data = await commandPromise;
+        if (data?.disposition === 'handled') settleHandled();
+      } catch (err) {
+        settleRejected(err);
+        throw new HttpError(400, 'CommandExecutionError', `Pi rejected the prompt: ${err?.piError ?? err?.message ?? err}`);
+      }
+      recheckGoal();
+      return { id, duplicate: false };
+    }
+    // Extensão: a resposta handled só vem depois do handler, que pode
+    // esperar ctx.ui.confirm do usuário. Race curto: concluiu rápido =
+    // resultado/erro propaga como hoje; pendente = aceito (HTTP não
+    // falha por usuário lento), handler segue em background e ao
+    // concluir assenta inbox/busy + recheca o goal.
+    const ackMs = Number.isFinite(this.extensionCommandAckMs) && this.extensionCommandAckMs > 0
+      ? this.extensionCommandAckMs
+      : EXTENSION_COMMAND_ACK_MS;
+    let ackTimer;
+    const ack = await Promise.race([
+      commandPromise.then((data) => ({ data }), (err) => ({ err })),
+      new Promise((resolve) => {
+        ackTimer = setTimeout(() => resolve({ pending: true }), ackMs);
+        ackTimer.unref?.();
+      }),
+    ]);
+    clearTimeout(ackTimer);
+    if (ack.pending) {
+      commandPromise.then(
+        (data) => {
+          try {
+            if (data?.disposition === 'handled') settleHandled();
+          } catch { /* settle em background nunca derruba a ponte */ }
+          recheckGoal();
+        },
+        (err) => {
+          try { settleRejected(err, { late: true }); } catch { /* idem */ }
+          recheckGoal();
+        },
+      );
+      recheckGoal();
+      return { id, duplicate: false };
+    }
+    if (ack.err) {
+      settleRejected(ack.err);
+      throw new HttpError(400, 'CommandExecutionError', `Pi rejected the prompt: ${ack.err?.piError ?? ack.err?.message ?? ack.err}`);
+    }
+    if (ack.data?.disposition === 'handled') settleHandled();
+    recheckGoal();
     return { id, duplicate: false };
   }
 
@@ -1455,6 +1784,9 @@ export class BridgeRuntime {
         await a.proc.command(it.delivery === 'queue' ? 'follow_up' : 'steer', { message: rec.piText, ...(images.length ? { images } : {}) }, { timeoutMs: 10_000 }).catch(() => {});
       }
     }
+    // Cancelar o último prompt que segurava o busy transferido (settle
+    // de extensão com inbox pendente) assenta busy/waiters.
+    if (item?.type === 'user') this._maybeReleaseBusy(a, { blockerRemoved: true });
     this.emit('session.inbox.cancelled', { sessionID: session.id, inboxID: inputID });
   }
 
@@ -1463,14 +1795,29 @@ export class BridgeRuntime {
     if (!name) throw new HttpError(400, 'CommandExecutionError', 'Command name is required');
     if (name === 'compact') { await this.compact(session); return; }
     const catalog = await this.catalog(session.cwd).catch(() => ({ commands: [] }));
-    const known = catalog.commands.some((c) => c.name === name);
-    if (!known) {
+    // GoalPanel manda name="goal" text="pause|resume|clear"; no pi-goal-x
+    // isso seria drafting com tópico "pause". Com o comando real no
+    // catálogo, traduz p/ /goal-pause etc. e descarta o texto-verbo.
+    // Clear de goal complete vira /goal-unfocus (ver goal.mjs): precisa
+    // do status atual lido do disco, só nesse caso.
+    const isGoalClear = name === 'goal'
+      && typeof body.text === 'string' && body.text.trim() === 'clear';
+    const currentGoal = isGoalClear
+      ? await this._resolveGoal(session.id).catch(() => null)
+      : null;
+    const translated = translateGoalCommand(
+      name, body.text, catalog.commands.map((c) => c.name), currentGoal?.status ?? null,
+    );
+    const effective = translated ?? name;
+    const entry = catalog.commands.find((c) => c.name === effective);
+    if (!entry) {
       throw new HttpError(400, 'CommandExecutionError', `Unknown command /${name} in Pi. Available commands come from Pi extensions, prompt templates and skills.`);
     }
-    const text = `/${name}${body.text ? ` ${body.text}` : ''}`;
+    const text = `/${effective}${!translated && body.text ? ` ${body.text}` : ''}`;
     await this.admitPrompt(session, {
       id: randomId('msg'), text, files: body.files, agents: body.agents,
       skills: body.skills, delivery: body.delivery,
+      extensionCommand: entry.source === 'extension',
     });
   }
 
@@ -1491,6 +1838,10 @@ export class BridgeRuntime {
         delete admitted[item.id];
         this.emit('session.inbox.cancelled', { sessionID: session.id, inboxID: item.id });
       }
+      // Busy transferido p/ a inbox (settle de extensão sem agent_start):
+      // descartar os bloqueantes sem liberar prenderia busy/waiters, pois
+      // nada está executando p/ um agent_settled salvar.
+      this._maybeReleaseBusy(a, { blockerRemoved: true });
       this.saveStateSoon();
       return true;
     }
@@ -1501,6 +1852,8 @@ export class BridgeRuntime {
       a.busy = true;
       a.busySince = nowMs();
       a.executionStarted = false;
+      a.optimisticOwnerId = null;
+      a.busyHeldByInbox = false;
     }
     let first = true;
     for (const item of ordered) {
@@ -2002,6 +2355,9 @@ export class BridgeRuntime {
     this.permissions.delete(requestId);
     entry.respond({ confirmed: decision === 'once' || decision === 'always' });
     this.emit('permission.replied', { sessionID: sessionId });
+    // Confirm pode ser o do /goal-clear: o goal muda depois da resposta,
+    // sem turno do agente p/ disparar a rechecagem.
+    this.scheduleGoalRecheck(sessionId);
     if (decision === 'reject' && message) {
       const session = this.sessions.get(sessionId);
       const a = this.active.get(sessionId);
@@ -2027,6 +2383,8 @@ export class BridgeRuntime {
     entry.answer = answer ?? {};
     entry.respond({ value: entry.answer.value ?? '' });
     this.emit('form.replied', { sessionID: sessionId });
+    // Resposta pode concluir o drafting do /goal (goal nasce sem turno).
+    this.scheduleGoalRecheck(sessionId);
   }
 
   cancelForm(sessionId, formId, message) {
@@ -2038,6 +2396,9 @@ export class BridgeRuntime {
     entry.message = message ?? null;
     entry.respond({ cancelled: true });
     this.emit('form.cancelled', { sessionID: sessionId });
+    // Cancelar também conclui o handler da extensão (ex.: drafting do
+    // /goal abortado pode ter mexido no foco): recheck igual ao reply.
+    this.scheduleGoalRecheck(sessionId);
   }
 
   formState(sessionId, formId) {
@@ -2110,11 +2471,20 @@ export class BridgeRuntime {
         }
         if (!active.executionStarted) {
           active.executionStarted = true;
+          // Execução real assume o busy: dono otimista/transferência
+          // não têm mais papel (agent_settled é quem derruba).
+          active.optimisticOwnerId = null;
+          active.busyHeldByInbox = false;
           this.emit('session.execution.started', { sessionID: S });
         }
         break;
       }
       case 'turn_start': break;
+      case 'turn_end': {
+        // Fim de turno: o agente pode ter pausado/completado o goal.
+        this.checkGoalChanged(S).catch(() => {});
+        break;
+      }
       case 'message_start': {
         const msg = record.message ?? {};
         if (msg.role === 'user') {
@@ -2268,6 +2638,8 @@ export class BridgeRuntime {
         const wasBusy = active.busy;
         active.busy = false;
         active.executionStarted = false;
+        active.optimisticOwnerId = null;
+        active.busyHeldByInbox = false;
         active.idleMs = nowMs();
         session.updatedMs = nowMs();
         const aborted = record.aborted || active.lastStopReason === 'aborted';
@@ -2281,6 +2653,7 @@ export class BridgeRuntime {
         this.emit('session.message.content.updated', { sessionID: S });
         this.lastScanAt = 0;
         this.refreshSessions({ force: true }).catch(() => {});
+        this.checkGoalChanged(S).catch(() => {});
         this.resolveWaiters(active);
         if (active.pendingMove) {
           const apply = active.pendingMove;

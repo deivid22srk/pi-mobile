@@ -132,6 +132,11 @@
     <string name="settings_connections_environment_only">%1$s er sett upp við umhvørvisvariablum á %2$s. Einki er at seta samband við frá hesi %3$s.</string>
     <string name="settings_connections_key_description">Skriva tín %1$s API lykil fyri at brúka %1$s modell í OpenCode.</string>
     <string name="settings_connections_key_label">%1$s API lykil</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">Halt fram</string>
     <string name="settings_connections_skip">Leyp um</string>
     <string name="settings_connections_cancel">Avlýs</string>

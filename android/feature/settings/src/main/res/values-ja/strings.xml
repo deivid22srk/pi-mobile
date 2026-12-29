@@ -129,6 +129,11 @@
     <string name="settings_connections_environment_only">%1$sは%2$sの環境変数で設定されています。この%3$sから接続する必要はありません。</string>
     <string name="settings_connections_key_description">OpenCodeで%1$sのモデルを使うには、%1$sのAPIキーを入力してください。</string>
     <string name="settings_connections_key_label">%1$sのAPIキー</string>
+    <string name="settings_connections_keys_description">Add one or more API keys. With several keys, if one hits a rate limit or fails, the next takes over automatically without stopping.</string>
+    <string name="settings_connections_key_number">API key %1$d</string>
+    <string name="settings_connections_add_key">Add another key</string>
+    <string name="settings_connections_remove_key">Remove key %1$d</string>
+    <string name="settings_connections_keys_saved">%1$d API keys · automatic failover</string>
     <string name="settings_connections_continue">続行</string>
     <string name="settings_connections_skip">スキップ</string>
     <string name="settings_connections_cancel">キャンセル</string>
