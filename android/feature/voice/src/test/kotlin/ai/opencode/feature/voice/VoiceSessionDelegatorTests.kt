@@ -132,7 +132,7 @@ class VoiceSessionDelegatorTests {
         try {
             shared.set(VoiceSharedKeys.voiceDelegatorChoice, VoiceDelegatorChoice.AutomaticSession)
 
-            // 1. Server Voice brokered GPT-Live -> uses OpenCode Session Delegator with client delegation (no phone key needed).
+            // 1. Server Voice brokered GPT-Live -> uses Pi Session Delegator with client delegation (no phone key needed).
             shared.set(VoiceSharedKeys.serverVoiceProvider, ServerVoiceProvider.openAI)
             shared.set(VoiceSharedKeys.serverVoiceSupportByServer, mapOf(server.persistenceID to ServerVoiceSupport.supported))
 
@@ -166,7 +166,7 @@ class VoiceSessionDelegatorTests {
             assertEquals(LiveDelegation.client, startedConfigs.firstOrNull()?.liveDelegation)
             assertEquals(true, startedConfigs.firstOrNull()?.unboundSpeechUsesInstructions)
 
-            // 2. Phone-key GPT-Live -> locks in OpenCode Session Delegator & unboundSpeechUsesInstructions.
+            // 2. Phone-key GPT-Live -> locks in Pi Session Delegator & unboundSpeechUsesInstructions.
             startedConfigs.clear()
             shared.set(VoiceSharedKeys.voiceServerChoice, VoiceServerChoice.Phone)
             shared.set(SharedKeys.openAIAPIKey, "sk-test")

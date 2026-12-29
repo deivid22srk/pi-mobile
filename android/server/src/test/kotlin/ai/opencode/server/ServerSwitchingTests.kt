@@ -99,10 +99,10 @@ class ServerSwitchingTests {
     fun anOpenTunnelAddressIsNeverTheName() {
         fun server(others: List<String> = emptyList()) =
             OpenCodeServer(url = "https://18272ed1b352d8aa.opentunnel.xyz", username = "opencode", password = "", alternateURLs = others)
-        assertEquals("OpenCode Server", server().defaultName)
-        assertEquals("OpenCode Server", server().friendlyName(among = emptyList()))
-        assertEquals("OpenCode Server", OpenCodeServer.machineName("3383b70c52f321fe.r7anizd3zqwm.opentunnel.xyz:443"))
-        assertEquals("OpenCode Server", server(listOf("http://192.168.1.20:4096")).friendlyName(among = emptyList()))
+        assertEquals("Pi Server", server().defaultName)
+        assertEquals("Pi Server", server().friendlyName(among = emptyList()))
+        assertEquals("Pi Server", OpenCodeServer.machineName("3383b70c52f321fe.r7anizd3zqwm.opentunnel.xyz:443"))
+        assertEquals("Pi Server", server(listOf("http://192.168.1.20:4096")).friendlyName(among = emptyList()))
         assertEquals("olive-box", server(listOf("https://olive-box.exe.xyz")).defaultName)
         assertEquals("Olive Box", server(listOf("https://olive-box.exe.xyz")).friendlyName(among = emptyList()))
         assertEquals("devbox", server(listOf("https://devbox.example.com")).defaultName)

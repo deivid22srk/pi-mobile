@@ -192,7 +192,7 @@ class SystemEntityQueryFrameworkTests {
     }
 }
 
-/** Android only: App Actions and Ask OpenCode can be started by any app. */
+/** Android only: App Actions and Ask Pi can be started by any app. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class SystemCallerTests {

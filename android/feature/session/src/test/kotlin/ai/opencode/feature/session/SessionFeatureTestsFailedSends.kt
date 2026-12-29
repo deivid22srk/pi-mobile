@@ -517,7 +517,7 @@ class SessionFeatureTestsFailedSends {
         val state = h.makeState(session = session, draft = "hello")
             .withPendingAttachments(listOf(OpenCodeOutgoingAttachment(data = byteArrayOf(0x89.toByte(), 0x50), mime = "image/png")))
         val store = h.failedSendStore(state, kept = kept, attempts = LockIsolated(emptyList())) {
-            throw OpenCodeClientError("Couldn’t reach the OpenCode server.")
+            throw OpenCodeClientError("Couldn’t reach the Pi bridge.")
         }
         store.exhaustive = false
         store.send(Action.SendTapped)

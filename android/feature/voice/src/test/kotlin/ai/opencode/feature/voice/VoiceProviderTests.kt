@@ -96,7 +96,7 @@ class VoiceProviderTests {
     // MARK: States
 
     /**
-     * Ready, No key, Update OpenCode and Offline come from the models list,
+     * Ready, No key, Update Pi and Offline come from the models list,
      * the voice route probe and whether the server answered. A server that
      * brokers calls but predates the list can't say: no state.
      */
@@ -120,7 +120,7 @@ class VoiceProviderTests {
         assertEquals(VoiceProviderState.noKey, VoiceProviderState.phone(hasKey = false))
 
         assertEquals(
-            listOf("Ready", "No key", "Update OpenCode", "Offline"),
+            listOf("Ready", "No key", "Update Pi", "Offline"),
             listOf(VoiceProviderState.ready, VoiceProviderState.noKey, VoiceProviderState.needsUpdate, VoiceProviderState.offline).map { it.label },
         )
         assertTrue(VoiceProviderState.unknown.label == null && VoiceProviderState.unknown.symbol == null)
@@ -351,7 +351,7 @@ class VoiceProviderTests {
 
     /**
      * The connected server picked, and too old: the call fails saying so,
-     * with Update OpenCode, and never moves to the phone's key it has.
+     * with Update Pi, and never moves to the phone's key it has.
      */
     @Test fun aPickedServerThatFailsIsNeverSwappedForThePhoneKey() = runBlocking {
         val shared = reset()
@@ -395,7 +395,7 @@ class VoiceProviderTests {
         assertEquals(ServerVoiceSupport.unsupported, shared.run { shared(VoiceSharedKeys.serverVoiceSupportByServer).value[server.persistenceID] })
         assertEquals(VoiceTranscriptRecord(endedAt = Instant.ofEpochSecond(4_000), tail = emptyList(), log = emptyList()), transcriptRecord(shared))
         assertEquals(
-            VoiceCallDiagnosis(sentence = "My Mac needs a newer OpenCode for voice calls.", fix = VoiceCallFix.updateOpenCode, place = "My Mac"),
+            VoiceCallDiagnosis(sentence = "My Mac needs a newer Pi for voice calls.", fix = VoiceCallFix.updateOpenCode, place = "My Mac"),
             store.state.failureDiagnosis,
         )
         store.skipReceivedActions()
@@ -506,7 +506,7 @@ class VoiceProviderTests {
         assertEquals(VoiceCallFix.setUpOnIPhone, diagnose(RealtimePreflightError.RejectedAPIKey.message, VoiceRoute.PhoneKey(VoiceEngine.gptLive), null).fix)
         assertEquals(VoiceCallFix.openSettings, diagnose(VoiceAudioError.microphoneDenied.message ?: "", serverRoute).fix)
         assertEquals(
-            listOf("Set Up on This Phone", "Choose Provider", "Update OpenCode"),
+            listOf("Set Up on This Phone", "Choose Provider", "Update Pi"),
             listOf(VoiceCallFix.setUpOnIPhone, VoiceCallFix.chooseProvider, VoiceCallFix.updateOpenCode).map { it.title },
         )
     }

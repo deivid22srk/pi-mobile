@@ -63,7 +63,7 @@ class VoiceServerPickerTests {
     /**
      * Settings › Voice asks only the connected server; opening Voice Provider asks the other saved
      * servers, and it lists the ones ready to take calls: not a Grok-only server (No key) or one
-     * without the list (Update OpenCode). A server that doesn't answer next time reads as offline.
+     * without the list (Update Pi). A server that doesn't answer next time reads as offline.
      */
     @Test fun settingsAsksTheConnectedServerAndTheProviderPageAsksTheOthers() = runTest {
         val shared = SettingsTestShared()
@@ -196,7 +196,7 @@ class VoiceServerPickerTests {
             assertEquals(VoiceKeySource.OpenCode, settings.keySource)
             assertEquals("Key on Your Server", settings.keyRowTitle)
             assertEquals("OpenCode", settings.keyBadgeTitle)
-            assertEquals("Calls are billed to your OpenCode Console workspace.", settings.keySource.footer)
+            assertEquals("Calls are billed to your Pi workspace.", settings.keySource.footer)
 
         }
         shared.set(

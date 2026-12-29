@@ -215,7 +215,7 @@ class VoiceFeatureTestsDelegation {
                     checkSessionActive = { _, _ -> true },
                     awaitReply = { _, _, _ ->
                         val attempt = attempts.increment()
-                        if (attempt <= 6) throw OpenCodeClientError(message = "Couldn’t reach the OpenCode server")
+                        if (attempt <= 6) throw OpenCodeClientError(message = "Couldn’t reach the Pi bridge")
                         "Finished the 50-minute migration."
                     },
                 )
