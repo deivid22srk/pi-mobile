@@ -579,7 +579,10 @@ export class BridgeRuntime {
     proc.on('event', (record) => this.onPiEvent(session, active, record));
     proc.on('extension-ui', (record) => this.onExtensionUi(session, active, record));
     proc.on('exit', ({ code, signal }) => {
-      this.log('pi-exit', { session: session.id, code, signal });
+      this.log('pi-exit', {
+        session: session.id, code, signal,
+        stderr: proc.stderrTail().slice(-5).join(' | ').slice(0, 500) || undefined,
+      });
       if (this.active.get(session.id) === active) this.active.delete(session.id);
       const wasBusy = active.busy;
       active.busy = false;
@@ -1576,7 +1579,13 @@ export class BridgeRuntime {
         // Falha transitória não vira "nenhum modelo" cacheado: devolve o
         // cache velho se houver e a próxima chamada tenta de novo. Sem
         // cache, o erro viaja junto p/ o seletor mostrar a causa real.
-        this.log('catalog-models-failed', { error: String(modelsError?.message ?? modelsError).slice(0, 200) });
+        if (nowMs() - (this._catalogFailLoggedAt ?? 0) > 60_000) {
+          this._catalogFailLoggedAt = nowMs();
+          this.log('catalog-models-failed', {
+            error: String(modelsError?.message ?? modelsError).slice(0, 200),
+            stderr: proc.stderrTail().slice(-5).join(' | ').slice(0, 500) || undefined,
+          });
+        }
         const stale = this.catalogCache.get(cwd);
         if (stale) return stale;
         return {
