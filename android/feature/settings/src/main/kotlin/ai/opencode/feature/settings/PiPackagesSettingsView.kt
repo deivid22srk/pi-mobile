@@ -58,6 +58,10 @@ fun PiPackagesSettingsView(store: SettingsStore) {
     LaunchedEffect(packages) { packages.send(PiPackagesFeature.Action.Task) }
     val send = packages::send
 
+    val installedHeader = stringResource(R.string.settings_packages_installed_header)
+    val installedFooter = stringResource(R.string.settings_packages_footer)
+    val manualHeader = stringResource(R.string.settings_packages_manual_header)
+    val catalogHeader = stringResource(R.string.settings_packages_catalog_header)
     val refresh = rememberPullToRefreshState()
     var pulled by remember { mutableStateOf(false) }
     val isLoading = stateOrNull?.let { it.isLoadingInstalled || it.isLoadingCatalog } == true
@@ -110,8 +114,8 @@ fun PiPackagesSettingsView(store: SettingsStore) {
 
             settingsSection(
                 key = "installed",
-                header = stringResource(R.string.settings_packages_installed_header),
-                footer = footerText(stringResource(R.string.settings_packages_footer)),
+                header = installedHeader,
+                footer = footerText(installedFooter),
             ) {
                 if (state.installed != null && state.installedError != null) {
                     SettingsRowFrame(onClick = { send(PiPackagesFeature.Action.RefreshPulled) }) {
@@ -150,7 +154,7 @@ fun PiPackagesSettingsView(store: SettingsStore) {
                 }
             }
 
-            settingsSection(key = "manual", header = stringResource(R.string.settings_packages_manual_header)) {
+            settingsSection(key = "manual", header = manualHeader) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     OpenCodeTextField(
                         value = state.manualSource,
@@ -175,7 +179,7 @@ fun PiPackagesSettingsView(store: SettingsStore) {
                 )
             }
 
-            settingsSection(key = "catalog", header = stringResource(R.string.settings_packages_catalog_header)) {
+            settingsSection(key = "catalog", header = catalogHeader) {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     OpenCodeSearchField(
                         value = state.query,
