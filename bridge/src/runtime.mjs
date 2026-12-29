@@ -12,7 +12,7 @@
 // logado: logs são ids, contagens e status.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { PiProcess } from './pi-process.mjs';
@@ -494,10 +494,34 @@ export class BridgeRuntime {
 
   // Args/env comuns a todo processo Pi (sessão, catálogo, generate):
   // mesma extensão, mesmas extras, mesmo approve, mesmo agent dir.
+  // Package pi-subagents instalado registra a mesma tool "subagent" da
+  // extensão embutida; carregar as duas mata o Pi na subida (exit 1).
+  // Nesse caso a embutida sai e vale o package do usuário.
+  userHasSubagentsPackage() {
+    try {
+      const raw = readFileSync(join(this.config.agentDir, 'settings.json'), 'utf8');
+      const packages = JSON.parse(raw)?.packages;
+      if (!Array.isArray(packages)) return false;
+      return packages.some((p) => {
+        const source = typeof p === 'string' ? p : p?.source;
+        return typeof source === 'string' && /(^|[/:])pi-subagents(@|$)/.test(source);
+      });
+    } catch {
+      return false;
+    }
+  }
+
   commonPiArgs() {
     const args = [];
     if (this.config.extensionPath && existsSync(this.config.extensionPath)) {
-      args.push('--extension', this.config.extensionPath);
+      if (this.userHasSubagentsPackage()) {
+        if (!this._subagentSkipLogged) {
+          this._subagentSkipLogged = true;
+          this.log('subagent-extension-skipped', { reason: 'pi-subagents package instalado' });
+        }
+      } else {
+        args.push('--extension', this.config.extensionPath);
+      }
     }
     for (const ext of this.config.extraExtensions ?? []) args.push('--extension', ext);
     if (this.config.approve === true) args.push('--approve');

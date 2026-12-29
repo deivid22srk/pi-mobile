@@ -461,3 +461,22 @@ test("stopProcess onlyIfIdle: prompt que começou no meio não é derrubado", as
   assert.equal(await runtime.stopProcess("ses_1", { onlyIfIdle: true, expected: active }), true);
   assert.equal(shutdowns, 1);
 });
+
+test('pi-subagents instalado: extensão embutida não carrega (conflito de tool)', async (t) => {
+  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { BridgeRuntime } = await import('../src/runtime.mjs');
+  const agentDir = await mkdtemp(join(tmpdir(), 'pi-agent-'));
+  await writeFile(join(agentDir, 'settings.json'),
+    JSON.stringify({ packages: ['npm:pi-subagents', 'npm:outro'] }));
+  const runtime = new BridgeRuntime({
+    agentDir, sessionDir: join(agentDir, 'sessions'), stateDir: join(agentDir, 'state'),
+    defaultCwd: agentDir, extensionPath: join(agentDir, 'settings.json'), extraExtensions: [],
+  });
+  assert.equal(runtime.userHasSubagentsPackage(), true);
+  assert.ok(!runtime.commonPiArgs().includes('--extension'));
+  await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ packages: ['npm:outro'] }));
+  assert.equal(runtime.userHasSubagentsPackage(), false);
+  assert.ok(runtime.commonPiArgs().includes('--extension'));
+});
